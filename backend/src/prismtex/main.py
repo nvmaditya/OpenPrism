@@ -18,12 +18,13 @@ from prismtex.agent.providers.catalog import ProviderRegistry
 from prismtex.api import agent as agent_routes
 from prismtex.api import compile as compile_routes
 from prismtex.api import files, health, outline, projects
+from prismtex.api import history as history_routes
 from prismtex.api import proposals as proposal_routes
 from prismtex.api import threads as thread_routes
 from prismtex.compile import Compiler, CompileService
 from prismtex.compile.tree import ScratchTreeCompiler, TreeCompiler
 from prismtex.errors import PayloadTooLarge, error_response, install_error_handlers
-from prismtex.history import GitShadowHistory, History, NullHistory
+from prismtex.history import GitShadowHistory, History, NullHistory, SaveScheduler
 from prismtex.layout import DataLayout
 from prismtex.migrate import migrate_legacy_projects
 from prismtex.security import SecurityMiddleware
@@ -57,10 +58,13 @@ def create_app(
     `settings`. `tree_compiler` replaces the ScratchTreeCompiler: the agent
     and the user's compiles both use it.
 
-    The lifespan enters the Agent (which closes the Turns a stopped process
-    left behind, and at shutdown cancels the running ones), probes the models
-    once so the registry knows which Ollama models are pulled, and closes the
-    registry it built. A TestClient runs it only inside `with`.
+    The lifespan enters the SaveScheduler (the debounced `save` Checkpoint
+    of each file save) and the Agent (which closes the Turns a stopped
+    process left behind, and at shutdown cancels the running ones), probes
+    the models once so the registry knows which Ollama models are pulled,
+    and closes the registry it built. At shutdown the Agent is left first,
+    then the SaveScheduler, which takes the pending `save` Checkpoints. A
+    TestClient runs the lifespan only inside `with`.
     """
     settings = settings or Settings()
     layout = DataLayout(settings.data_dir)
@@ -84,6 +88,7 @@ def create_app(
         tree_compiler = scratch
     # Without a working git, nothing is saved to History and the app still runs.
     history: History = GitShadowHistory.detect(layout.history_root, store) or NullHistory()
+    saves = SaveScheduler(history)
     # The registry create_app builds is its own to close; an injected resolver is the caller's.
     registry: ProviderRegistry | None = None
     if models is None:
@@ -98,7 +103,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
-            async with agent:
+            async with saves, agent:
                 await _probe_models(resolver)
                 yield
         finally:
@@ -130,6 +135,7 @@ def create_app(
     app.state.compiler = service
     app.state.tree_compiler = tree_compiler
     app.state.history = history
+    app.state.saves = saves
     app.state.models = resolver
     app.state.agent = agent
 
@@ -139,6 +145,7 @@ def create_app(
         files.router,
         outline.router,
         compile_routes.router,
+        history_routes.router,
         agent_routes.router,
         thread_routes.router,
         proposal_routes.router,

@@ -8,6 +8,8 @@ read or changed, and restored files are written through ProjectStore.
 Git runs with no shell, no system or global configuration, no hooks and no
 attribute from the project's own `.gitattributes`, so a Checkpoint holds every
 file's bytes exactly as they are on disk (agent design §2.3, §6.5, §10.2).
+
+`SaveScheduler` turns the user's file saves into debounced `save` Checkpoints.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextlib
+import logging
 import os
 import re
 import shutil
@@ -27,7 +30,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, Protocol, get_args
 
 from prismtex.agent.types import FileState
-from prismtex.errors import CheckpointNotFound, PathPolicyError, VersionConflict
+from prismtex.errors import CheckpointNotFound, PathPolicyError, ProjectNotFound, VersionConflict
 from prismtex.workspace import (
     ProjectStore,
     check_relative_path,
@@ -39,6 +42,8 @@ from prismtex.workspace import (
 __all__ = [
     "BUILD_SUFFIXES",
     "MAX_FILE_BYTES",
+    "SAVE_DELAY_S",
+    "SAVE_MESSAGE",
     "Checkpoint",
     "CheckpointReason",
     "GitShadowHistory",
@@ -46,7 +51,10 @@ __all__ = [
     "HistoryError",
     "NullHistory",
     "RestoreResult",
+    "SaveScheduler",
 ]
+
+log = logging.getLogger("prismtex.history")
 
 CheckpointReason = Literal["save", "accept", "auto_accept", "restore", "import"]
 REASONS: Final = frozenset(get_args(CheckpointReason))
@@ -91,6 +99,10 @@ _LOG_FORMAT = "--format=%x1e%H%x00%ct%x00%B%x00"
 _ATTRIBUTES = b"* -text -crlf -ident -filter -working-tree-encoding !eol !diff !merge\n"
 _RESTORE_ATTEMPTS = 3
 _GC_EVERY = 100
+# A file save is followed by one `save` Checkpoint once the project has had
+# no other save for this long (agent design §15, T22).
+SAVE_DELAY_S: Final = 30.0
+SAVE_MESSAGE: Final = "Saved edits"
 
 
 class HistoryError(RuntimeError):
@@ -625,6 +637,115 @@ class GitShadowHistory(History):
             detail = err.decode("utf-8", errors="replace").strip()[-500:]
             raise HistoryError(f"git {args[0]} failed with exit code {code}: {detail}")
         return code, out
+
+
+class SaveScheduler:
+    """The debounced `save` Checkpoint that follows the user's file saves.
+
+    `touch` (re)starts a project's quiet timer. When `delay_s` seconds pass
+    with no other touch of that project, the scheduler takes one `save`
+    Checkpoint. Timers and Checkpoints run on one event loop: the loop the
+    scheduler was entered on with `async with`, or the one `touch` was last
+    called on. `touch` may be called from any thread, so a sync route in the
+    thread pool can call it. A timed Checkpoint that fails is logged, never
+    raised, because the save it follows has already succeeded.
+
+    `aclose`, which leaving `async with` calls, takes every pending
+    Checkpoint at once and waits for the running ones. Later touches are
+    ignored until the scheduler is entered again.
+    """
+
+    def __init__(self, history: History, *, delay_s: float = SAVE_DELAY_S) -> None:
+        if delay_s < 0:
+            raise ValueError("delay_s must not be negative")
+        self._history = history
+        self._delay_s = delay_s
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._timers: dict[str, asyncio.TimerHandle] = {}
+        self._running: set[asyncio.Task[None]] = set()
+        self._closed = False
+
+    async def __aenter__(self) -> SaveScheduler:
+        self._closed = False
+        self._loop = asyncio.get_running_loop()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    def touch(self, project_id: str) -> None:
+        """(Re)start the project's quiet timer; never raises, and works from any thread."""
+        if self._closed:
+            return
+        running = _running_loop()
+        bound = self._loop
+        if running is not None and (bound is None or bound is running or bound.is_closed()):
+            self._loop = running
+            self._restart(project_id)
+            return
+        if bound is None or bound.is_closed():
+            log.debug("No event loop runs save checkpoints; project %s is not timed", project_id)
+            return
+        try:
+            bound.call_soon_threadsafe(self._restart, project_id)
+        except RuntimeError:  # the loop closed after the check
+            log.debug("The event loop closed; project %s is not timed", project_id)
+
+    async def flush(self, project_id: str) -> Checkpoint | None:
+        """Take the project's `save` Checkpoint now and drop its timer.
+
+        None when nothing changed since the last Checkpoint. Errors from
+        History are raised to the caller.
+        """
+        handle = self._timers.pop(project_id, None)
+        if handle is not None:
+            handle.cancel()
+        return await self._history.checkpoint(project_id, reason="save", message=SAVE_MESSAGE)
+
+    async def aclose(self) -> None:
+        """Take every pending Checkpoint now, wait for the running ones, then ignore touches."""
+        self._closed = True
+        pending = builtins.list(self._timers)
+        for handle in self._timers.values():
+            handle.cancel()
+        self._timers.clear()
+        loop = asyncio.get_running_loop()
+        running = [task for task in self._running if task.get_loop() is loop]
+        await asyncio.gather(
+            *(self._take(project_id) for project_id in pending), *running, return_exceptions=True
+        )
+
+    def _restart(self, project_id: str) -> None:
+        """Runs on the loop: replace the project's timer with a new one."""
+        if self._closed:
+            return
+        old = self._timers.pop(project_id, None)
+        if old is not None:
+            old.cancel()
+        loop = asyncio.get_running_loop()
+        self._timers[project_id] = loop.call_later(self._delay_s, self._fire, project_id)
+
+    def _fire(self, project_id: str) -> None:
+        self._timers.pop(project_id, None)
+        task = asyncio.get_running_loop().create_task(self._take(project_id))
+        self._running.add(task)
+        task.add_done_callback(self._running.discard)
+
+    async def _take(self, project_id: str) -> None:
+        """A `save` Checkpoint whose failure is logged, not raised."""
+        try:
+            await self._history.checkpoint(project_id, reason="save", message=SAVE_MESSAGE)
+        except ProjectNotFound:
+            log.debug("Project %s was deleted before its save checkpoint", project_id)
+        except Exception:
+            log.warning("The save checkpoint of project %s failed", project_id, exc_info=True)
+
+
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
 
 
 # -- helpers --------------------------------------------------------------------

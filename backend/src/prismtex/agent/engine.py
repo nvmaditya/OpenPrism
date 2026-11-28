@@ -23,6 +23,7 @@ import json
 import secrets
 import threading
 from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -709,6 +710,19 @@ class Agent:
         """Accept or reject Hunks of the open Proposal; ProjectBusy while a Turn is active."""
         async with self._resolve_lock(request.project_id):
             return await self._desk.resolve(request, by="user")
+
+    @asynccontextmanager
+    async def user_write(self, project_id: str) -> AsyncIterator[None]:
+        """Serialize a bulk write of the user's with `resolve` and with Turn starts.
+
+        It holds the lock `resolve` holds, so a Turn submitted meanwhile waits
+        for the write to finish before it reads its base, and the write never
+        interleaves with an accept. It never refuses: the user's writes win
+        while a Turn runs (agent design §10.2), and that Turn's Hunks rebase
+        onto the new text or go stale at resolve. A History restore uses it.
+        """
+        async with self._resolve_lock(project_id):
+            yield
 
     def _resolve_lock(self, project_id: str) -> asyncio.Lock:
         lock = self._resolving.get(project_id)
