@@ -26,9 +26,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import threading
 import time
-import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -65,6 +65,7 @@ __all__ = [
     "ThreadView",
     "TurnRecord",
     "earlier_turns",
+    "new_thread_id",
     "render_records",
     "render_since",
 ]
@@ -93,6 +94,8 @@ _ROLES: frozenset[Literal["user", "assistant"]] = frozenset({"user", "assistant"
 
 # Project and Thread ids name files, so they are single safe path segments.
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+# A new id that names an existing Thread file is drawn again, at most this often.
+_ID_ATTEMPTS: Final = 16
 # A file another handle holds open on Windows cannot be deleted; retried 50 ms apart.
 _RETRIES: Final = 6
 _RETRY_DELAY_S: Final = 0.05
@@ -295,18 +298,28 @@ class ThreadStore:
         self._lock = threading.Lock()
 
     def create(self, project_id: str, title: str | None = None) -> ThreadInfo:
-        """Start a Thread; a Thread without a title shows its first request."""
+        """Start a Thread; a Thread without a title shows its first request.
+
+        Its id is `th_<UTC time>_<4 hex>`, as in "th_20261124T231004_9f3a".
+        """
         clean = None if title is None else _check_title(title)
         folder = self._folder(project_id)
         folder.mkdir(parents=True, exist_ok=True)
-        thread_id = uuid.uuid4().hex
-        at = _now()
-        line = _line("thread", {"thread_id": thread_id, "created_at": at, "title": clean})
-        with self._lock, (folder / f"{thread_id}.jsonl").open("xb") as out:
-            out.write(line)
-            out.flush()
-            os.fsync(out.fileno())
-        return ThreadInfo(thread_id, clean or DEFAULT_TITLE, at, at, 0, None)
+        for attempt in range(_ID_ATTEMPTS):
+            thread_id = new_thread_id()
+            at = _now()
+            line = _line("thread", {"thread_id": thread_id, "created_at": at, "title": clean})
+            try:
+                with self._lock, (folder / f"{thread_id}.jsonl").open("xb") as out:
+                    out.write(line)
+                    out.flush()
+                    os.fsync(out.fileno())
+            except FileExistsError:
+                if attempt + 1 == _ID_ATTEMPTS:
+                    raise
+                continue
+            return ThreadInfo(thread_id, clean or DEFAULT_TITLE, at, at, 0, None)
+        raise AssertionError("unreachable")
 
     def exists(self, project_id: str, thread_id: str) -> bool:
         return (
@@ -824,6 +837,11 @@ def _plain(value: Any) -> Any:
 
 
 # -- helpers -----------------------------------------------------------------------
+
+
+def new_thread_id() -> str:
+    """A fresh Thread id: `th_` plus the UTC time to the second and 4 random hex digits."""
+    return f"th_{datetime.now(UTC):%Y%m%dT%H%M%S}_{secrets.token_hex(2)}"
 
 
 def _valid(value: str) -> bool:

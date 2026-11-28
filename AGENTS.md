@@ -32,7 +32,11 @@ PrismTeX is a self-hosted LaTeX workspace: a FastAPI backend that stores project
     - `context.py`: token budgets and estimation, `PromptSet` (the system prompts in `profiles/prompts/*.md`, shipped as package data, and their prompt version), and `ContextAssembler`, which packs a step's message within the budget, refuses a call that cannot fit before it is sent, and decides when a transcript segment rolls over.
     - `tools.py`: the 11 agentic tool specs and `ToolBox`, which runs a model's tool call against the Turn's staging only: schema checks, the JSON escape guard on LaTeX arguments, refusal of writes on question Turns, the repeat guard, and results cut at 4,000 tokens.
     - `steps.py`: `StepRunner`, one model call of a Turn (fit the context, reserve the cost, stream, settle, emit the message and usage events, record the call), shared by both Profiles.
-    - `turn.py`: for now only the records a Profile works with (`TurnScope`, `RepairFeedback`, `ProfileResult`).
+    - `__init__.py`: the facade. `build_agent(config, deps)` returns an `Agent` with `submit`, `attach` and `resolve`, plus the `reader` and `threads` side doors.
+    - `engine.py`: the Turn registry (one active Turn per project), submit and attach, crash recovery at startup, and shutdown.
+    - `turn.py`: `TurnRunner`, one Turn from capture to `done`, with the guarded finalization steps; also the records a Profile works with (`TurnScope`, `RepairFeedback`, `ProfileResult`).
+    - `reader.py`: read-only views for the API (agent state, Proposals, Threads, Turns, models).
+    - `testing.py`: helpers and fixture projects that tests and the eval harness use to build an agent with fake models and compilers.
     - `profiles/`: Profile choice and intent routing (`choose_profile`, `classify_intent`, `make_profile`), the agentic Profile's tool loop (`agentic.py`), and the prompts. The guided Profile is not built yet.
   - `api/`: FastAPI routers.
 - `backend/tests/`: pytest. Tests marked `tex` need a real TeX installation.

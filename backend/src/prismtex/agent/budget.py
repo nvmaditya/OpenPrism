@@ -821,6 +821,10 @@ class BudgetGuard:
         self._estimated = self._estimated or estimated
         return micro
 
+    def open_reservations(self) -> tuple[Reservation, ...]:
+        """The reservations not yet settled, oldest first; finalization settles them."""
+        return tuple(held.reservation for held in self._open.values())
+
     def usage(self) -> Usage:
         """What the Turn consumed so far; `input_tokens` counts cached prompt tokens too."""
         return Usage(

@@ -32,7 +32,12 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-prismtex = ["workspace/templates/**/*", "agent/data/*", "agent/profiles/prompts/*.md"]
+prismtex = [
+  "workspace/templates/**/*",
+  "agent/data/*",
+  "agent/profiles/prompts/*.md",
+  "agent/testing_fixtures/**/*",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

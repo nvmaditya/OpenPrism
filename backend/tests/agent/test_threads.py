@@ -199,6 +199,10 @@ def test_a_torn_last_line_is_skipped_and_the_next_append_starts_a_new_line(
     assert [r.turn_id for r in store.load(PID, tid).records] == ["t1", "t3", "t5"]
 
 
+# Later than any real clock, so the Thread holding this Turn always sorts first.
+LATER = "2999-11-28T10:00:05.000Z"
+
+
 def test_list_view_rename_and_delete(tmp_path: Path) -> None:
     store = ThreadStore(tmp_path)
     named = store.create(PID, "  Methods   section ")
@@ -207,7 +211,7 @@ def test_list_view_rename_and_delete(tmp_path: Path) -> None:
     store.append_turn(
         PID,
         untitled.thread_id,
-        record("t5", "Shorten the abstract, please.\nIt is long."),
+        record("t5", "Shorten the abstract, please.\nIt is long.", at=LATER),
         exchange(5),
         segment(),
     )
@@ -215,13 +219,13 @@ def test_list_view_rename_and_delete(tmp_path: Path) -> None:
     assert [i.thread_id for i in infos] == [untitled.thread_id, named.thread_id]
     newest = infos[0]
     assert newest.title == "Shorten the abstract, please. It is long."
-    assert (newest.turns, newest.updated_at) == (1, "2026-11-28T10:00:05.000Z")
+    assert (newest.turns, newest.updated_at) == (1, LATER)
     assert newest.last_summary == "Proposed 1 change in main.tex. Compiles with no new errors."
     assert newest.to_dict() == {
         "thread_id": untitled.thread_id,
         "title": newest.title,
         "created_at": untitled.created_at,
-        "updated_at": "2026-11-28T10:00:05.000Z",
+        "updated_at": LATER,
         "turns": 1,
         "last_summary": newest.last_summary,
     }
@@ -230,7 +234,7 @@ def test_list_view_rename_and_delete(tmp_path: Path) -> None:
     assert view.to_dict()["turns"] == [
         {
             "turn_id": "t5",
-            "at": "2026-11-28T10:00:05.000Z",
+            "at": LATER,
             "message": "Shorten the abstract, please.\nIt is long.",
             "reply": "I shortened the sentence.",
             "summary": "Proposed 1 change in main.tex. Compiles with no new errors.",
