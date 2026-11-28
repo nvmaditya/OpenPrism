@@ -40,8 +40,12 @@ Frontend, from `frontend/`:
 ```bash
 npm run lint
 npm run typecheck
+npm test              # unit tests (Vitest)
 npm run build
+npm run test:e2e      # browser tests (Playwright): run `npx playwright install chromium` once first
 ```
+
+The browser tests start the backend and the UI themselves, against a temporary data directory and a scripted fake model, so they need no model and no network.
 
 Tests build their own settings over a temporary data directory, so they never read your `.env` or touch `./data`. A test that needs a real TeX installation carries the `tex` marker.
 

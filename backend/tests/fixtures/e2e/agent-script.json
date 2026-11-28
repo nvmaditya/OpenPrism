@@ -1,0 +1,25 @@
+{
+  "loop": true,
+  "steps": [
+    {
+      "delay_ms": 3000,
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"learn from structured data\", \"new_str\": \"learn from graph-structured data\"}"
+        }
+      ]
+    },
+    {
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"We summarized\", \"new_str\": \"We summarize\"}"
+        }
+      ]
+    },
+    {
+      "say": "Tightened two sentences."
+    }
+  ]
+}

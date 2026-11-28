@@ -42,6 +42,16 @@ export type FileBuffer = {
   renamed: (from: string, to: string) => void;
   /** Closes the buffer if its file was deleted (the user confirmed the delete). */
   deleted: (paths: string[]) => void;
+  /** The buffer as it is now, for async callers that must not read a stale render. */
+  current: () => OpenFile | null;
+  /**
+   * After an agent change was accepted: shows `text` (now on disk at `version`)
+   * if `path` is open and has no unsaved text. Returns false, and changes
+   * nothing, when the buffer is dirty or holds another file.
+   */
+  replaceClean: (path: string, text: string, version: string) => boolean;
+  /** Marks the open `path` as changed on disk (null: deleted), which shows the conflict bar. */
+  changedOnDisk: (path: string, version: string | null) => void;
 };
 
 function isDirty(file: OpenFile | null): boolean {
@@ -200,6 +210,23 @@ export function useFileBuffer(projectId: string): FileBuffer {
     [setFile],
   );
 
+  const current = useCallback(() => fileRef.current, []);
+
+  const replaceClean = useCallback(
+    (path: string, text: string, version: string): boolean => {
+      const open = fileRef.current;
+      if (!open || open.path !== path || open.binary || isDirty(open)) return false;
+      setFile({ ...open, text, savedText: text, version });
+      setConflict(null);
+      return true;
+    },
+    [setFile],
+  );
+
+  const changedOnDisk = useCallback((path: string, version: string | null) => {
+    if (fileRef.current?.path === path) setConflict({ currentVersion: version });
+  }, []);
+
   const dirty = isDirty(file);
 
   useEffect(() => {
@@ -223,7 +250,26 @@ export function useFileBuffer(projectId: string): FileBuffer {
       overwrite,
       renamed,
       deleted,
+      current,
+      replaceClean,
+      changedOnDisk,
     }),
-    [file, dirty, loading, saving, conflict, open, edit, save, reloadFromDisk, overwrite, renamed, deleted],
+    [
+      file,
+      dirty,
+      loading,
+      saving,
+      conflict,
+      open,
+      edit,
+      save,
+      reloadFromDisk,
+      overwrite,
+      renamed,
+      deleted,
+      current,
+      replaceClean,
+      changedOnDisk,
+    ],
   );
 }

@@ -6,6 +6,10 @@ Agent over a seeded fixture Project with a fixed model and the fake compiler;
 files back. The eval harness and the API tests use the same helpers, so a
 Turn runs the same way in every lane (agent design §3.2, §13).
 
+As a command, `python -m prismtex.agent.testing seed <fixture> --data-dir <dir>`
+seeds a Project into a server's data directory and prints its id; the UI's
+end-to-end tests use it.
+
 A fixture is the name of a built-in fixture (`blank`, `blank_crlf`, `paper`,
 `resume_modular`, under `testing_fixtures/`), a folder, or a mapping of path to
 text or bytes. Bytes are written as given, so line endings and encodings are
@@ -14,6 +18,7 @@ exactly the fixture's.
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from importlib import resources
@@ -36,6 +41,7 @@ __all__ = [
     "FIXTURES",
     "TestEnv",
     "fixture_files",
+    "main",
     "make_deps",
     "make_test_agent",
     "read_tree",
@@ -211,3 +217,39 @@ def _folder_files(root: Path) -> dict[str, bytes]:
             continue
         files[rel.as_posix()] = path.read_bytes()
     return files
+
+
+# -- the command line ---------------------------------------------------------------
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """`seed <fixture> --data-dir <dir>`: create a Project there and print its id.
+
+    `fixture` is a built-in fixture name or a folder. The data directory is
+    created if needed; a running server over it sees the new Project at once.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m prismtex.agent.testing", description="PrismTeX test helpers."
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    seed_command = commands.add_parser("seed", help="create a Project from a fixture")
+    seed_command.add_argument(
+        "fixture", help=f"a built-in fixture ({', '.join(FIXTURES)}) or a folder of files"
+    )
+    seed_command.add_argument(
+        "--data-dir", required=True, type=Path, help="the data directory of the server"
+    )
+    args = parser.parse_args(argv)
+    fixture: Fixture = args.fixture if args.fixture in FIXTURES else Path(args.fixture)
+    layout = DataLayout(args.data_dir)
+    layout.ensure()
+    try:
+        project_id = seed(ProjectStore(layout), fixture)
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(project_id)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

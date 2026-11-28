@@ -117,15 +117,54 @@ jobs:
         run: npm run lint
       - name: Type check
         run: npm run typecheck
+      - name: Unit tests
+        run: npm test
       - name: Build
         run: npm run build
+
+  # The agent panel end to end: the real backend with the scripted fake model
+  # (no TeX, no network), the UI under `next dev`, driven by Playwright.
+  e2e-smoke:
+    name: e2e-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install the backend
+        run: python -m pip install -e "backend[dev]"
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the UI
+        working-directory: frontend
+        run: npm ci
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: End-to-end tests
+        working-directory: frontend
+        env:
+          PRISMTEX_E2E_PYTHON: python
+        run: npx playwright test e2e/agent-panel.spec.ts e2e/agent-reload.spec.ts
 
   # The one required check: branch protection names this job, so lanes can
   # change without touching the protection rules.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [backend, tex, frontend]
+    needs: [backend, tex, frontend, e2e-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

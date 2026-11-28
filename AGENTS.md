@@ -4,7 +4,7 @@ Guide for coding agents and human contributors working in this repository. [CONT
 
 ## What this is
 
-PrismTeX is a self-hosted LaTeX workspace: a FastAPI backend that stores projects and compiles them with latexmk, and a Next.js UI. The AI writing agent is being rebuilt for Phase 1 (v0.1.0). It lives in `agent/`, and the backend serves it under `/api` (Turns with streamed events, Threads, Proposals, settings, health and models); the UI has no agent panel yet.
+PrismTeX is a self-hosted LaTeX workspace: a FastAPI backend that stores projects and compiles them with latexmk, and a Next.js UI. The AI writing agent is being rebuilt for Phase 1 (v0.1.0). It lives in `agent/`, and the backend serves it under `/api` (Turns with streamed events, Threads, Proposals, settings, health and models), and the project page has an Agent panel that streams a Turn and reviews its Proposal hunk by hunk.
 
 ## Repository map
 
@@ -56,7 +56,7 @@ ruff check src tests && ruff format --check src tests
 pyright
 ```
 
-From `frontend/`: `npm run lint`, `npm run typecheck`, `npm run build`.
+From `frontend/`: `npm run lint`, `npm run typecheck`, `npm test` (Vitest), `npm run build`, and `npm run test:e2e` (Playwright; needs `npx playwright install chromium` once and starts both servers itself).
 
 A change is done when all of these pass.
 
