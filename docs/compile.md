@@ -112,6 +112,7 @@ Each diagnostic has a `file` (a path relative to the project, or `null`), a `lin
 | `compile_failed` | error | added by the compiler, see Status |
 | `timeout` | error | added by the compiler |
 | `tex_missing` | error | added by the compiler, see Status |
+| `scratch_failed` | error | added by the tree compiler when the copy of the project for an agent check could not be written (status `unavailable`); the changes are reported as not compile-checked |
 | `engine_disabled` | error | added by the compiler: `lualatex` is disabled this release |
 
 How the parser finds file and line:

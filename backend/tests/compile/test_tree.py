@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from prismtex.cancel import Cancelled, CancelToken
 from prismtex.compile import Compiler, CompileResult, Diagnostic
 from prismtex.compile.fake import FakeRule, FakeTreeCompiler, make_result
-from prismtex.compile.tree import ScratchTreeCompiler, SourceTree, source_tree
+from prismtex.compile.tree import SCRATCH_NAME_CHARS, ScratchTreeCompiler, SourceTree, source_tree
 from prismtex.errors import PathPolicyError, RootFileMissing
 from prismtex.workspace import Engine, ProjectStore, content_version, encode_text
 
@@ -368,7 +368,9 @@ async def test_scratch_compile_runs_while_a_user_compile_holds_the_project_lock(
         with anyio.fail_after(30):
             result = await tc.compile(tree, purpose="baseline", cancel=CancelToken(), turn_id="t_1")
     assert result.status == "unavailable"
-    assert (_scratch(store, pid, "t_1") / tree.digest / "compile.log").is_file()
+    assert (
+        _scratch(store, pid, "t_1") / tree.digest[:SCRATCH_NAME_CHARS] / "compile.log"
+    ).is_file()
 
 
 @pytest.mark.anyio
@@ -605,3 +607,39 @@ def test_source_tree_is_a_frozen_value(blank_project: Project) -> None:
         tree.digest = "x"  # type: ignore[misc]
     with pytest.raises(TypeError):
         tree.inputs["main.tex"] = "x"  # type: ignore[index]
+
+
+@pytest.mark.anyio
+async def test_scratch_folder_names_stay_short_for_windows_paths(blank_project: Project) -> None:
+    # Windows caps a path at 260 characters; the full 64-hex digest made the
+    # scratch folder alone about 150 characters below the data directory.
+    store, pid = blank_project
+    inner = CountingCompiler()
+    tc = ScratchTreeCompiler(inner, store.layout)
+    tree = source_tree(store, pid, overlay={"main.tex": DOC})
+    await tc.compile(tree, purpose="baseline", cancel=CancelToken(), turn_id="t_1")
+    src = inner.calls[0][1]
+    assert isinstance(src, Path)
+    folder = src.parent
+    assert folder.parent == _scratch(store, pid, "t_1")
+    assert folder.name == tree.digest[:SCRATCH_NAME_CHARS] and SCRATCH_NAME_CHARS == 16
+
+
+@pytest.mark.anyio
+async def test_a_scratch_copy_that_cannot_be_written_is_unavailable_and_not_cached(
+    blank_project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, pid = blank_project
+    inner = CountingCompiler()
+    tc = ScratchTreeCompiler(inner, store.layout)
+
+    def fail(*_: object) -> str:
+        raise OSError(206, "The filename or extension is too long")
+
+    monkeypatch.setattr(tc, "_materialize", fail)
+    tree = source_tree(store, pid, overlay={"main.tex": DOC})
+    result = await tc.compile(tree, purpose="baseline", cancel=CancelToken(), turn_id="t_1")
+    assert result.status == "unavailable"
+    assert [d.kind for d in result.diagnostics] == ["scratch_failed"]
+    assert "too long" in result.diagnostics[0].message
+    assert inner.calls == [] and tc.peek(tree.digest) is None

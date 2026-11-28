@@ -71,6 +71,8 @@ _CACHED_STATUSES = frozenset({"ok", "failed"})
 # TeX on Windows can hold a file open for a moment after it exits.
 _RMTREE_ATTEMPTS = 10 if sys.platform == "win32" else 1
 _RMTREE_DELAY_S = 0.2
+# Hex digits of the digest that name a scratch folder (64 bits).
+SCRATCH_NAME_CHARS = 16
 
 
 @dataclass(frozen=True)
@@ -404,14 +406,24 @@ class ScratchTreeCompiler:
         should_stop: Callable[[], bool],
     ) -> tuple[CompileResult, bool]:
         """Materialize and compile `tree`; also whether what was compiled matches its digest."""
-        folder = self.layout.build(tree.project_id) / "scratch" / turn_id / tree.digest
+        # The folder is named by a digest prefix, not the whole digest: Windows
+        # caps a path at 260 characters, and the folder sits under the data
+        # directory with the project's own paths below it. The cache is keyed
+        # by the full digest, so a prefix collision only rewrites the folder.
+        name = tree.digest[:SCRATCH_NAME_CHARS]
+        folder = self.layout.build(tree.project_id) / "scratch" / turn_id / name
         if folder.exists() and not _remove_tree(folder):
             # An earlier, uncached compile of this tree left files that are
             # still open (a cancelled TeX on Windows); compile beside them.
-            folder = folder.with_name(f"{tree.digest}-{uuid.uuid4().hex[:8]}")
+            folder = folder.with_name(f"{name}-{uuid.uuid4().hex[:8]}")
         src = folder / "src"
-        src.mkdir(parents=True)
-        compiled_digest = self._materialize(tree, src)
+        try:
+            src.mkdir(parents=True)
+            compiled_digest = self._materialize(tree, src)
+        except OSError as exc:
+            # Not a compile failure: nothing was compiled, so the Turn's
+            # changes are reported as not checked rather than as broken.
+            return _scratch_unavailable(tree, exc), False
         result = self.compiler.compile_dir(
             src,
             project_id=tree.project_id,
@@ -548,6 +560,25 @@ def _tree_path(
     if path in known:
         return path
     return folded.get(path.casefold())
+
+
+def _scratch_unavailable(tree: SourceTree, exc: OSError) -> CompileResult:
+    """The result for a scratch copy that could not be written; never cached."""
+    reason = exc.strerror or type(exc).__name__
+    message = (
+        f"The copy of the project used for checking could not be written ({reason}), "
+        "so the changes were not compile-checked."
+    )
+    return CompileResult(
+        status="unavailable",
+        diagnostics=(Diagnostic(None, None, "error", "scratch_failed", message),),
+        pdf_path=None,
+        log_text=message + "\n",
+        duration_ms=0,
+        engine=tree.engine,
+        root_file=tree.root_file,
+        exit_code=None,
+    )
 
 
 def _remove_tree(path: Path) -> bool:
