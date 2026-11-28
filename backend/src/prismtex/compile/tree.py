@@ -35,7 +35,7 @@ from types import MappingProxyType
 from typing import Literal, Protocol
 
 from prismtex.cancel import CancelToken
-from prismtex.compile.compiler import CompileBackend, Compiler, CompileResult
+from prismtex.compile.compiler import NO_TOOLCHAIN, CompileBackend, Compiler, CompileResult
 from prismtex.compile.logparse import Diagnostic
 from prismtex.errors import PathPolicyError, RootFileMissing
 from prismtex.layout import DataLayout
@@ -189,7 +189,12 @@ def _disk_eol(project_dir: Path, rel: str) -> Eol:
 
 
 class TreeCompiler(Protocol):
-    """Compiles SourceTrees, caching results by digest (ScratchTreeCompiler, FakeTreeCompiler)."""
+    """Compiles SourceTrees, caching results by digest (ScratchTreeCompiler, FakeTreeCompiler).
+
+    Optional methods, which callers look up with `getattr`: both have
+    `tex_available()`, and ScratchTreeCompiler also has
+    `cleanup(project_id, turn_id)` and `sweep()`.
+    """
 
     async def compile(
         self,
@@ -353,6 +358,10 @@ class ScratchTreeCompiler:
 
     def peek(self, digest: str) -> CompileResult | None:
         return self._cache.get(_cache_key(self.compiler.toolchain, digest), "baseline")
+
+    def tex_available(self) -> bool:
+        """Whether latexmk is on PATH. The first call may run TeX's version commands."""
+        return self.compiler.toolchain != NO_TOOLCHAIN
 
     def cleanup(self, project_id: str, turn_id: str) -> None:
         """Delete a Turn's scratch folder; retried on Windows, left for `sweep` if it stays busy."""

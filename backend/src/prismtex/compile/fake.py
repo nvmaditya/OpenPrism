@@ -115,6 +115,9 @@ class FakeTreeCompiler:
         cached = self._cache.get(digest)
         return cached[1] if cached is not None else None
 
+    def tex_available(self) -> bool:
+        return not self.unavailable
+
     def _apply(self, tree: SourceTree, purpose: Purpose, turn_id: str | None) -> CompileResult:
         texts = self._texts(tree)
         everything = "\n".join(texts.values())

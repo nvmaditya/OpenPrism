@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any, Final
 
 from fastapi import FastAPI
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from prismtex import __version__
+from prismtex.agent import AgentConfig, AgentDeps, build_agent
+from prismtex.agent.providers import ModelResolver
+from prismtex.agent.providers.catalog import ProviderRegistry
+from prismtex.api import agent as agent_routes
 from prismtex.api import compile as compile_routes
 from prismtex.api import files, health, outline, projects
+from prismtex.api import proposals as proposal_routes
+from prismtex.api import threads as thread_routes
 from prismtex.compile import Compiler, CompileService
-from prismtex.compile.tree import ScratchTreeCompiler
+from prismtex.compile.tree import ScratchTreeCompiler, TreeCompiler
 from prismtex.errors import PayloadTooLarge, error_response, install_error_handlers
 from prismtex.history import GitShadowHistory, History, NullHistory
 from prismtex.layout import DataLayout
@@ -20,6 +30,8 @@ from prismtex.security import SecurityMiddleware
 from prismtex.settings import Settings
 from prismtex.workspace import ProjectStore, remove_stale_temp_files
 
+log = logging.getLogger("prismtex")
+
 MB = 2**20
 
 # A generous ceiling for JSON routes: a 10 MB LaTeX file can become ~20 MB of
@@ -27,13 +39,28 @@ MB = 2**20
 # sit well above the text-size limit, not next to it.
 JSON_BODY_CAP = 64 * MB
 
+# The startup probe of the models (Ollama only) may not hold up startup longer.
+STARTUP_PROBE_S: Final = 10.0
+
 
 def create_app(
-    settings: Settings | None = None, *, compiler: CompileService | None = None
+    settings: Settings | None = None,
+    *,
+    compiler: CompileService | None = None,
+    models: ModelResolver | None = None,
+    tree_compiler: TreeCompiler | None = None,
 ) -> FastAPI:
     """Build the app over `settings.data_dir`.
 
-    `compiler` is a test seam: a fake with the compiler's interface.
+    The keyword arguments are test seams. `compiler` is a fake with the
+    Compiler's interface. `models` replaces the ProviderRegistry built from
+    `settings`. `tree_compiler` replaces the ScratchTreeCompiler: the agent
+    and the user's compiles both use it.
+
+    The lifespan enters the Agent (which closes the Turns a stopped process
+    left behind, and at shutdown cancels the running ones), probes the models
+    once so the registry knows which Ollama models are pulled, and closes the
+    registry it built. A TestClient runs it only inside `with`.
     """
     settings = settings or Settings()
     layout = DataLayout(settings.data_dir)
@@ -46,6 +73,37 @@ def create_app(
         import_max_bytes=settings.import_max_mb * MB,
         import_max_files=settings.import_max_files,
     )
+    service: CompileService = (
+        compiler if compiler is not None else Compiler(store, timeout_s=settings.compile_timeout_s)
+    )
+    # Every compile, the user's included, goes through the tree compiler and
+    # its cache; leftover Turn scratch folders are removed at startup.
+    if tree_compiler is None:
+        scratch = ScratchTreeCompiler(service, layout)
+        scratch.sweep()
+        tree_compiler = scratch
+    # Without a working git, nothing is saved to History and the app still runs.
+    history: History = GitShadowHistory.detect(layout.history_root, store) or NullHistory()
+    # The registry create_app builds is its own to close; an injected resolver is the caller's.
+    registry: ProviderRegistry | None = None
+    if models is None:
+        registry = ProviderRegistry.from_env(settings)
+        models = registry
+    resolver: ModelResolver = models
+    agent = build_agent(
+        AgentConfig.from_settings(settings),
+        AgentDeps(projects=store, compiler=tree_compiler, history=history, models=resolver),
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            async with agent:
+                await _probe_models(resolver)
+                yield
+        finally:
+            if registry is not None:
+                await registry.aclose()
 
     app = FastAPI(
         title="PrismTeX",
@@ -57,6 +115,7 @@ def create_app(
         # default sits at /docs/..., which the UI proxy never forwards; there
         # is no OAuth2 scheme, so drop the route rather than relocate it.
         swagger_ui_oauth2_redirect_url=None,
+        lifespan=lifespan,
     )
     install_error_handlers(app)
     # Added before SecurityMiddleware so it becomes the inner layer: the Host,
@@ -66,19 +125,13 @@ def create_app(
     app.add_middleware(SecurityMiddleware, settings=settings)
 
     app.state.settings = settings
+    app.state.layout = layout
     app.state.store = store
-    service: CompileService = (
-        compiler if compiler is not None else Compiler(store, timeout_s=settings.compile_timeout_s)
-    )
     app.state.compiler = service
-    # Every compile, the user's included, goes through the tree compiler and
-    # its cache; leftover Turn scratch folders are removed at startup.
-    tree_compiler = ScratchTreeCompiler(service, layout)
-    tree_compiler.sweep()
     app.state.tree_compiler = tree_compiler
-    # Without a working git, nothing is saved to History and the app still runs.
-    history: History = GitShadowHistory.detect(layout.history_root, store) or NullHistory()
     app.state.history = history
+    app.state.models = resolver
+    app.state.agent = agent
 
     for router in (
         health.router,
@@ -86,9 +139,26 @@ def create_app(
         files.router,
         outline.router,
         compile_routes.router,
+        agent_routes.router,
+        thread_routes.router,
+        proposal_routes.router,
     ):
         app.include_router(router)
     return app
+
+
+async def _probe_models(models: ModelResolver) -> None:
+    """Ask the models once which are available (for the registry, Ollama's pulled models).
+
+    A failure or a slow answer is logged and startup goes on: the health
+    view's "Check again" probes again.
+    """
+    try:
+        await asyncio.wait_for(models.health(probe=True), timeout=STARTUP_PROBE_S)
+    except TimeoutError:
+        log.warning("The startup model probe took over %.0f s; skipped it", STARTUP_PROBE_S)
+    except Exception:
+        log.warning("The startup model probe failed", exc_info=True)
 
 
 _BODYLESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})

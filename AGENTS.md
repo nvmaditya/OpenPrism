@@ -4,16 +4,16 @@ Guide for coding agents and human contributors working in this repository. [CONT
 
 ## What this is
 
-PrismTeX is a self-hosted LaTeX workspace: a FastAPI backend that stores projects and compiles them with latexmk, and a Next.js UI. The AI writing agent is being rebuilt for Phase 1 (v0.1.0). Its building blocks are in `agent/`, but nothing serves it yet.
+PrismTeX is a self-hosted LaTeX workspace: a FastAPI backend that stores projects and compiles them with latexmk, and a Next.js UI. The AI writing agent is being rebuilt for Phase 1 (v0.1.0). It lives in `agent/`, and the backend serves it under `/api` (Turns with streamed events, Threads, Proposals, settings, health and models); the UI has no agent panel yet.
 
 ## Repository map
 
 - `backend/src/prismtex/`: the Python package.
-  - `main.py`: `create_app(settings=None, *, compiler=None)`, the composition root. There is no module-level app.
-  - `cli.py`, `__main__.py`: `prismtex serve`.
+  - `main.py`: `create_app(settings=None, *, compiler=None, models=None, tree_compiler=None)`, the composition root. There is no module-level app. The keyword arguments are test seams: a fake `Compiler`, a `ModelResolver` in place of the `ProviderRegistry` built from settings, and a tree compiler in place of the `ScratchTreeCompiler` (the agent and the user's compiles share it). The lifespan enters the `Agent` (recovery at startup, cancelling running Turns at shutdown), probes the models once (only Ollama is contacted) and closes the registry; a `TestClient` runs it only inside `with`.
+  - `cli.py`, `__main__.py`: `prismtex serve`. At shutdown uvicorn waits at most 5 s for open responses (an event stream stays open until its Turn ends), then the lifespan cancels running Turns.
   - `settings.py`: `Settings`, the only reader of `PRISMTEX_*` configuration.
   - `layout.py`: `DataLayout`, every path under the data directory.
-  - `errors.py`: the `AppError` hierarchy and the error envelope.
+  - `errors.py`: the `AppError` hierarchy, the error envelope, and `AGENT_STATUS`, the HTTP status of each agent error code (an `AgentError` carries a code, not a status).
   - `security.py`: Host, access-token and Origin middleware.
   - `migrate.py`: one-time migration of legacy `.prism/` folders.
   - `cancel.py`: `CancelToken`, the cancellation flag a Turn polls and awaits.
@@ -38,7 +38,7 @@ PrismTeX is a self-hosted LaTeX workspace: a FastAPI backend that stores project
     - `reader.py`: read-only views for the API (agent state, Proposals, Threads, Turns, models).
     - `testing.py`: helpers and fixture projects that tests and the eval harness use to build an agent with fake models and compilers.
     - `profiles/`: Profile choice and intent routing (`choose_profile`, `classify_intent`, `make_profile`), the agentic Profile's tool loop (`agentic.py`), and the prompts. The guided Profile is not built yet.
-  - `api/`: FastAPI routers.
+  - `api/`: FastAPI routers, all under `/api`, and `deps.py`, the dependencies that read `app.state`. The agent's routes (agent design §10.2) are async: `agent.py` (health, models, a project's agent state and settings, Turns and their events), `threads.py`, `proposals.py`, `sse.py` (SSE frames with `: keepalive` every 15 s; a client that disconnects ends only its stream, never the Turn) and `agent_shapes.py` (the request and response models of §10.3).
 - `backend/tests/`: pytest. Tests marked `tex` need a real TeX installation.
 - `frontend/`: the Next.js UI. `lib/api.ts` is the only API client.
 - `docs/`: configuration, compile hardening, design documents, ADRs and phase specs.
@@ -70,7 +70,7 @@ A change is done when all of these pass.
 - **Compile commands:** the latexmk argv and environment are built only in `prismtex.compile.argv`, from a validated root file and engine.
 - **Errors:** raise an `AppError` subclass; every error response has the body `{"detail": {"code", "message", ...}}`.
 - **The UI calls `/api/...` on its own origin only** ([ADR 0005](docs/adr/0005-same-origin-api-no-login-on-localhost.md)).
-- **Tests** build `Settings(_env_file=None, data_dir=tmp_path, ...)` so a developer's `.env` never leaks in, and use `TestClient(app, base_url="http://127.0.0.1:8000")`, because the Host check rejects `testserver`.
+- **Tests** build `Settings(_env_file=None, data_dir=tmp_path, ...)` so a developer's `.env` never leaks in, and use `TestClient(app, base_url="http://127.0.0.1:8000")`, because the Host check rejects `testserver`. Agent API tests use the `agent_client` fixture of `backend/tests/api/conftest.py` (fake models and tree compiler) inside `with`, so the lifespan runs; a `TestClient` buffers a whole response, so they read a Turn's events only after it finished (`tests/api/agent_http.py`).
 - **Dependencies:** a new runtime dependency needs an issue and agreement first.
 - **Docs describe what exists.** Update them in the same change as the code.
 - **Words:** use the terms in [CONTEXT.md](CONTEXT.md).

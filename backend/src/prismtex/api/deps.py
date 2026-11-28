@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import Depends, Request
 
+from prismtex.agent import Agent
 from prismtex.compile import CompileService
 from prismtex.compile.tree import TreeCompiler
 from prismtex.history import History
@@ -33,8 +34,13 @@ def get_history(request: Request) -> History:
     return request.app.state.history
 
 
+def get_agent(request: Request) -> Agent:
+    return request.app.state.agent
+
+
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 StoreDep = Annotated[ProjectStore, Depends(get_store)]
 CompilerDep = Annotated[CompileService, Depends(get_compiler)]
 TreeCompilerDep = Annotated[TreeCompiler, Depends(get_tree_compiler)]
 HistoryDep = Annotated[History, Depends(get_history)]
+AgentDep = Annotated[Agent, Depends(get_agent)]
