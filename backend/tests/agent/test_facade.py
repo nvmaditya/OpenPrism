@@ -292,10 +292,6 @@ async def test_submit_rejects_what_it_cannot_start(tmp_path: Path) -> None:
             "thread_not_found",
             {"thread_id": "th_missing"},
         )
-        assert await code(TurnRequest(env.pid, "Fix it", profile="guided")) == (
-            "invalid_request",
-            {"field": "profile", "reason": "profile_unavailable"},
-        )
     assert model.calls == []
 
 

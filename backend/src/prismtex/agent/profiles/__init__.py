@@ -160,11 +160,13 @@ def classify_intent(message: str, editor: EditorContext | None) -> Intent:
 
 
 def make_profile(name: ProfileName) -> Profile:
-    """A new Profile for one Turn. The guided Profile is not available yet."""
+    """A new Profile for one Turn: an AgenticProfile or a GuidedProfile."""
     if name == "agentic":
         from prismtex.agent.profiles.agentic import AgenticProfile
 
         return AgenticProfile()
     if name == "guided":
-        raise NotImplementedError("the guided profile is not available yet")
+        from prismtex.agent.profiles.guided import GuidedProfile
+
+        return GuidedProfile()
     raise ValueError(f"unknown profile: {name!r}")

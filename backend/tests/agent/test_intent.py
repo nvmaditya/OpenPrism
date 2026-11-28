@@ -9,6 +9,7 @@ import pytest
 from prismtex.agent.errors import TurnRejected
 from prismtex.agent.profiles import Profile, choose_profile, classify_intent, make_profile
 from prismtex.agent.profiles.agentic import AgenticProfile
+from prismtex.agent.profiles.guided import GuidedProfile
 from prismtex.agent.providers import catalog
 from prismtex.agent.providers.fake import anthropic_like, fake_spec
 from prismtex.agent.types import EditorContext, ProfileName, Selection
@@ -70,11 +71,14 @@ def test_classify_intent_table_and_choose_profile_order_with_profile_unfit() -> 
         assert caught.value.detail == {"field": "profile", "reason": "profile_unfit"}
 
 
-def test_make_profile_gives_a_new_agentic_profile_per_turn_and_no_guided_one_yet() -> None:
+def test_make_profile_gives_a_new_profile_of_either_kind_per_turn() -> None:
     first, second = make_profile("agentic"), make_profile("agentic")
     assert isinstance(first, AgenticProfile) and first is not second
     assert first.name == "agentic"
     profile: Profile = first
     assert profile.name == "agentic"
-    with pytest.raises(NotImplementedError):
-        make_profile("guided")
+    guided, again = make_profile("guided"), make_profile("guided")
+    assert isinstance(guided, GuidedProfile) and guided is not again
+    assert guided.name == "guided"
+    with pytest.raises(ValueError):
+        make_profile("other")  # type: ignore[arg-type]

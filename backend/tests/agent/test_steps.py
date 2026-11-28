@@ -174,6 +174,38 @@ async def test_draft_step_feeds_its_sink_and_route_step_streams_nothing(
 
 
 @pytest.mark.anyio
+async def test_draft_step_streams_the_prose_its_sink_returns_as_one_message(
+    make_trace: MakeTrace,
+) -> None:
+    reply = "<<<REPLACEMENT\nNew.\nREPLACEMENT>>>\nShortened it."
+    model = FakeModel([step(say(reply))])
+    kit = Kit(model, make_trace())
+    seen: list[str] = []
+
+    def sink(delta: str) -> str | None:
+        seen.append(delta)
+        joined = "".join(seen)
+        cut = joined.find(">>>\n")
+        if cut < 0:
+            return None
+        shown = sum(len(s) for s in seen[:-1])
+        return joined[max(cut + 4, shown) :] or None
+
+    draft = await kit.runner.run(ModelCall("s", (user("a"),)), kind="draft", sink=sink)
+    assert draft.text == reply and draft.message_id == "m1"
+    types = kit.types()
+    assert types[0] == "message_started" and types[-3:] == [
+        "message_completed",
+        "usage",
+        "model_call",
+    ]
+    data = [e.data for e in kit.envelopes()]
+    assert "".join(d["delta"] for d in data if "delta" in d) == "Shortened it."
+    assert data[types.index("message_completed")]["text"] == "Shortened it."
+    assert kit.runner.remaining().steps == DEFAULT_LIMITS["agentic"].max_steps - 1
+
+
+@pytest.mark.anyio
 async def test_thinking_sets_the_status_detail_and_provider_notices_become_notices(
     make_trace: MakeTrace,
 ) -> None:

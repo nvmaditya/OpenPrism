@@ -44,6 +44,7 @@ from prismtex.agent.events import (
     Envelope,
     ErrorEvent,
     NoticeEvent,
+    StatusState,
     TurnLimitsJSON,
     TurnStartedEvent,
 )
@@ -570,6 +571,10 @@ class Agent:
             assert verifier is not None
             return await verifier.check(staging, runner.repair_round if runner else 0)
 
+        def enter(state: StatusState) -> None:
+            if runner is not None:
+                runner.enter(state)
+
         tools = ToolBox(staging, outline, check, budget, prepared.commands, plan.intent)
         sent = tools.specs(spec.memory) if plan.profile_name == "agentic" else ()
         started_at = _now()
@@ -636,6 +641,8 @@ class Agent:
                 emit=trace.emit,
                 prime_baseline=verifier.prime,
                 cancel=cancel,
+                baseline=verifier.baseline,
+                enter=enter,
             )
             runner = TurnRunner(
                 scope,
@@ -1023,13 +1030,6 @@ def _check_sizes(request: TurnRequest) -> None:
 def _new_profile(name: ProfileName) -> Profile:
     try:
         return make_profile(name)
-    except NotImplementedError as exc:
-        raise TurnRejected(
-            "invalid_request",
-            f"The {name} profile is not available yet. Choose another profile.",
-            field="profile",
-            reason="profile_unavailable",
-        ) from exc
     except ValueError as exc:
         raise TurnRejected(
             "invalid_request", "The profile must be agentic or guided.", field="profile"

@@ -24,6 +24,7 @@ from prismtex.agent.latex import (
     packages_needed,
     split_usepackages,
     strip_fragment_wrappers,
+    unbalanced_environment,
     wire_bibliography,
 )
 from prismtex.outline import Heading, Outline, build_outline
@@ -510,6 +511,12 @@ def test_scanners_ignore_comments_and_escaped_percent() -> None:
     assert not environments_balanced("\\begin{figure}\n% \\end{figure}\n")
     assert not environments_balanced("\\begin{a}\\begin{b}\\end{a}\\end{b}")
     assert not environments_balanced("\\end{a}")
+    # The environment that fails to pair up first, by name.
+    assert unbalanced_environment(tex) is None
+    assert unbalanced_environment("\\begin{a}\\begin{b}\\end{a}\\end{b}") == "b"
+    assert unbalanced_environment("\\end{a}") == "a"
+    assert unbalanced_environment("\\begin{a}\\begin{b}\\end{b}") == "a"
+    assert unbalanced_environment("\\begin{figure}\n% \\end{figure}\n") == "figure"
 
     bib = (
         "% @article{commented, title = {x}}\n"

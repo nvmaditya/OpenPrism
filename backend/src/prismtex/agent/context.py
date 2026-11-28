@@ -26,7 +26,7 @@ import math
 import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib import resources
 from types import MappingProxyType
@@ -274,12 +274,14 @@ class Packed:
     `tokens` counts the whole call: `fixed`, every kept part and the message
     overhead. `parts` gives the tokens of each kept part; `trimmed` names the
     parts that were shrunk or dropped (a dropped part is absent from `parts`).
+    `texts` gives the text each kept part ended with, shrunk or not.
     """
 
     text: str
     tokens: int
     parts: Mapping[str, int]
     trimmed: tuple[str, ...]
+    texts: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -409,6 +411,7 @@ class ContextAssembler:
             tokens=total(),
             parts=MappingProxyType({s.part.key: s.tokens for s in kept_slots}),
             trimmed=tuple(trimmed),
+            texts=MappingProxyType({s.part.key: s.text for s in kept_slots}),
         )
 
     # -- whole calls -------------------------------------------------------------------------

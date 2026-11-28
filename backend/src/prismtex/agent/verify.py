@@ -418,6 +418,18 @@ class Verifier:
             return
         self._baseline = asyncio.get_running_loop().create_task(self._compile_baseline())
 
+    async def baseline(self) -> tuple[DiagnosticView, ...]:
+        """The Baseline's Diagnostics, starting its compile first when needed.
+
+        Empty when the Baseline could not be compiled (no Root file, no TeX, a
+        timeout, a cancel), so a caller cannot tell that from a clean Baseline.
+        """
+        if self._base.root_file is None:
+            return ()
+        self.prime()
+        compiled = await self._wait_for_baseline()
+        return compiled.views if compiled.reason is None else ()
+
     async def check(self, staging: Staging, round: int) -> Verification:
         """Compile the Proposal tree of `staging` and compare it with the Baseline.
 

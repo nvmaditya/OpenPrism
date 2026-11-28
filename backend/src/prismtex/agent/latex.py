@@ -47,6 +47,7 @@ __all__ = [
     "packages_needed",
     "split_usepackages",
     "strip_fragment_wrappers",
+    "unbalanced_environment",
     "wire_bibliography",
 ]
 
@@ -702,15 +703,27 @@ def _resource_line(tokens: Sequence[_Token], begin: _Token | None) -> int | None
 
 def environments_balanced(text: str) -> bool:
     """True when every `\\begin{x}` is closed by its own `\\end{x}`, properly nested."""
+    return unbalanced_environment(text) is None
+
+
+def unbalanced_environment(text: str) -> str | None:
+    """The environment whose `\\begin` and `\\end` fail to pair up first, or None.
+
+    An `\\end` with nothing open names its own environment; an `\\end` that
+    closes the wrong one names the one still open; a `\\begin` never closed
+    names the innermost of those left open.
+    """
     stack: list[str] = []
     for token in _scan(text):
         if token.kind == "begin":
             stack.append(token.name)
         elif token.kind == "end":
-            if not stack or stack[-1] != token.name:
-                return False
+            if not stack:
+                return token.name
+            if stack[-1] != token.name:
+                return stack[-1]
             stack.pop()
-    return not stack
+    return stack[-1] if stack else None
 
 
 def _environment_spans(tokens: Sequence[_Token]) -> list[tuple[_Token, _Token]]:

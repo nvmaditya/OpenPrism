@@ -9,8 +9,10 @@ reservation; emit `usage` after `message_completed`; record `model_call`.
 
 A `reply` Step streams prose as `message_started`, `token` and
 `message_completed`, with token frames coalesced to at most one per 30 ms; a
-`draft` Step hands text to its sink (the guided parser); a `route` Step streams
-nothing. `ThinkingStarted` sets the status detail to "Thinking…", a
+`draft` Step hands text to its sink (the guided parser), and the prose the sink
+returns streams the same way, as one message completed before the Step's
+`usage`; a `route` Step streams nothing. `ThinkingStarted` sets the status
+detail to "Thinking…", a
 `ProviderNotice` becomes a `notice`, and `budget_near` fires once per limit
 when 80% of it is used. `run` raises `ContextOverflow`, `BudgetExhausted`,
 `ProviderError` or `Cancelled`.
@@ -21,10 +23,10 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Final, Literal, cast, get_args
 
-from prismtex.agent.budget import BudgetGuard, Reservation
+from prismtex.agent.budget import BudgetGuard, Remaining, Reservation
 from prismtex.agent.context import PROFILE_PROMPTS, ContextAssembler
 from prismtex.agent.events import (
     MessageCompletedEvent,
@@ -58,7 +60,8 @@ from prismtex.cancel import CancelToken
 
 __all__ = ["COALESCE_S", "NEAR_BUDGET", "StepKind", "StepResult", "StepRunner", "TextSink"]
 
-TextSink = Callable[[str], None]
+# A draft Step's sink gets each text delta and returns the prose in it to stream, if any.
+TextSink = Callable[[str], str | None]
 StepKind = Literal["reply", "draft", "route"]
 
 COALESCE_S: Final = 0.030  # at most one token frame per 30 ms
@@ -76,7 +79,7 @@ class StepResult:
     `tool_calls` the calls it made, in order. `usage` is what the Provider
     reported (zero output and the estimated input when it reported nothing).
     `message_id` names the message in `message_*` and `tool_call` events; it is
-    None for `draft` and `route` Steps, which stream no message events.
+    None for a `route` Step, and for a `draft` Step whose sink returned no prose.
     """
 
     message: Message
@@ -135,6 +138,7 @@ class _Stream:
     usage: StepUsage | None = None
     stopped: Stopped | None = None
     message_id: str | None = None
+    prose: list[str] = field(default_factory=list[str])  # a draft sink's prose, streamed
 
 
 class StepRunner:
@@ -165,6 +169,10 @@ class StepRunner:
     @property
     def model(self) -> ModelPort:
         return self._model
+
+    def remaining(self) -> Remaining:
+        """What the Turn's limits still allow: Steps, tokens, cost and wall time."""
+        return self._budget.remaining()
 
     async def run(
         self, call: ModelCall, *, kind: StepKind, sink: TextSink | None = None
@@ -201,6 +209,15 @@ class StepRunner:
                 self._trace.emit(
                     MessageCompletedEvent(
                         message_id=message_id, text="".join(state.text), stop=stopped.reason
+                    )
+                )
+            elif kind == "draft" and state.message_id is not None:
+                tokens.flush()
+                self._trace.emit(
+                    MessageCompletedEvent(
+                        message_id=state.message_id,
+                        text="".join(state.prose),
+                        stop=stopped.reason,
                     )
                 )
             self._emit_usage(step, state.usage)
@@ -244,7 +261,11 @@ class StepRunner:
                         self._start_message(state, step)
                         tokens.add(event.text)
                     elif kind == "draft" and sink is not None:
-                        sink(event.text)
+                        prose = sink(event.text)
+                        if prose:
+                            self._start_message(state, step)
+                            state.prose.append(prose)
+                            tokens.add(prose)
                 elif isinstance(event, ToolCallCompleted):
                     if kind == "reply":
                         tokens.flush()

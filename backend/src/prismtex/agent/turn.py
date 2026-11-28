@@ -28,7 +28,7 @@ outcome, the Proposal, its verification and notes in plain words;
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast
@@ -162,6 +162,10 @@ class TurnScope:
     `outline` returns the staged Outline (cached by digest); `diagnostics` are the
     last known Baseline Diagnostics and may be empty; `emit` sends an event to the
     Turn's Trace; `prime_baseline` starts the Baseline compile and is idempotent.
+    `baseline`, when given, waits for the Baseline compile and returns its
+    Diagnostics (empty when it could not compile). `enter`, when given, moves
+    the Turn to a state of agent design §8.1 (the guided Profile goes from
+    `locating` to `working`).
     """
 
     turn_id: str
@@ -178,6 +182,8 @@ class TurnScope:
     emit: Callable[[Event], object]
     prime_baseline: Callable[[], None]
     cancel: CancelToken
+    baseline: Callable[[], Awaitable[tuple[DiagnosticView, ...]]] | None = None
+    enter: Callable[[StatusState], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -381,11 +387,16 @@ class TurnRunner:
             error=self._exit.error,
         )
 
+    def enter(self, state: StatusState, detail: str | None = None) -> None:
+        """Move the Turn to `state`: the manifest, then a `status` event."""
+        self._state(state, detail)
+
     async def _execute(self) -> None:
         self._state("preparing")
         async with asyncio.timeout(self.info.limits.max_wall_s) as timer:
             self._timer = timer
-            self._state("working")
+            # The guided Profile locates its Regions first, then enters `working` (§8.1).
+            self._state("locating" if self.profile.name == "guided" else "working")
             await self._work()
 
     async def _work(self) -> ProfileResult:
