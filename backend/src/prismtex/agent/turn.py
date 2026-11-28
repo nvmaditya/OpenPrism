@@ -5,9 +5,11 @@
 the Profile, and `ProfileResult` is what one run returns.
 
 `TurnRunner.run` drives a Turn through the state machine of §8.1: `preparing`,
-`working`, `verifying` and `finalizing`, each written to the manifest and
-emitted as `status`. Wall time is one `asyncio.timeout` around working and
-verifying. Whatever ends the Turn (the Profile finishing, a cancel, a limit, a
+`working`, `verifying`, `repairing` and `finalizing`, each written to the
+manifest and emitted as `status`. `_work` runs the Profile, verifies what it
+staged and, while new compile errors remain, runs up to two Repair rounds
+(§7.4, §7.5). Wall time is one `asyncio.timeout` around working, verifying and
+repairing. Whatever ends the Turn (the Profile finishing, a cancel, a limit, a
 Provider error, a bug) picks a row of the exit table (§8.2), and finalization
 (§8.4) runs as its own task under `asyncio.shield`, so a second cancellation
 cannot interrupt it. Each finalization step is guarded on its own: a failing
@@ -15,8 +17,12 @@ step emits `error(fatal=false, code="internal")`, is recorded in the Trace,
 and the steps after it still run. The slot is released before `done`, and
 `done` is emitted exactly once, last. `run` never raises.
 
+Finalization computes the Proposal with its change notes (§7.6) and, when the
+Project enables auto-accept and the Proposal is eligible, applies it (§6.6).
+
 `summarize` writes the outcome line from facts only (D2b): the status, the
-outcome, the Proposal, its verification and notes in plain words.
+outcome, the Proposal, its verification and notes in plain words;
+`note_sentences` and `not_auto_applied` write those notes.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ from prismtex.agent.events import (
     ErrorCode,
     ErrorEvent,
     Event,
+    NoticeEvent,
     ProposalEvent,
     RemainingJSON,
     ResolvedEvent,
@@ -43,7 +50,17 @@ from prismtex.agent.events import (
     StatusState,
     UsageEvent,
 )
-from prismtex.agent.proposals import Proposal, ProposalDesk, ProposalMeta, compute
+from prismtex.agent.proposals import (
+    ChangeNote,
+    NoteKind,
+    Proposal,
+    ProposalDesk,
+    ProposalMeta,
+    auto_accept_blockers,
+    change_notes,
+    compute,
+    split_lines,
+)
 from prismtex.agent.providers import (
     Message,
     ModelSpec,
@@ -53,7 +70,7 @@ from prismtex.agent.providers import (
     ToolUseBlock,
 )
 from prismtex.agent.reader import proposal_view
-from prismtex.agent.staging import Staging
+from prismtex.agent.staging import StagedFile, Staging
 from prismtex.agent.steps import StepRunner
 from prismtex.agent.threads import RegionRef, Segment, ThreadMemory, ThreadStore, TurnRecord
 from prismtex.agent.tools import ToolBox
@@ -73,7 +90,7 @@ from prismtex.agent.types import (
 )
 from prismtex.agent.verify import DiagnosticView, Verification, Verifier
 from prismtex.cancel import Cancelled, CancelToken
-from prismtex.outline import Outline
+from prismtex.outline import Outline, build_outline
 
 if TYPE_CHECKING:
     from prismtex.agent.profiles import Profile
@@ -90,6 +107,8 @@ __all__ = [
     "TurnRunner",
     "TurnScope",
     "complete_exchange",
+    "not_auto_applied",
+    "note_sentences",
     "summarize",
 ]
 
@@ -132,6 +151,8 @@ _PROVIDER_CODES: Final[Mapping[ProviderErrorCode, ErrorCode]] = {
 }
 
 _NO_CHANGE: Final = Verification("no_change", None, 0, 0, 0, (), (), 0, (), False)
+# Host notes that `change_notes` cannot derive from the text; they stay with their file.
+_HOST_ONLY: Final[frozenset[NoteKind]] = frozenset({"wrapper_stripped", "equation_no_relation"})
 
 
 @dataclass(frozen=True)
@@ -296,6 +317,8 @@ class TurnRunner:
         self._finalizing = False
         self._proposal: Proposal | None = None
         self._resolved: ResolveResult | None = None
+        self._left: Proposal | None = None  # what a partial auto-accept left open
+        self._notes_failed = False  # the change notes could not be computed
         self._notes: list[str] = []
         self._outcome: TurnOutcome | None = None
         self._released = False
@@ -366,15 +389,41 @@ class TurnRunner:
             await self._work()
 
     async def _work(self) -> ProfileResult:
-        """Run the Profile, then verify once if it staged anything."""
+        """Run the Profile, verify what it staged, and repair new errors (agent design §2.2).
+
+        Nothing staged means no compile at all. While the verdict is
+        `regressed`, up to `max_repair_rounds` Repair rounds run the Profile
+        again with the new problems, and each round's changes are verified in
+        turn. A round that stages nothing leaves the last verification
+        standing, counted after that round. A refusal ends the rounds.
+        """
         staging = self.scope.staging
         mark = staging.mark()
-        result = await self.profile.run(self.scope, None)
-        self._result = result
-        if staging.changed_since(mark):  # nothing staged: no compile at all
+        result = await self._run_profile(None)
+        rounds = 0
+        while staging.changed_since(mark):
             self._state("verifying")
-            self.verification = await self.verifier.check(staging, self._round)
+            self.verification = await self.verifier.check(staging, rounds)
             self._verified_mark = staging.mark()
+            if (
+                self.verification.verdict != "regressed"
+                or rounds == self.policy.max_repair_rounds
+                or result.stop == "refused"
+            ):
+                break
+            rounds += 1
+            self._round = rounds
+            self._state("repairing", f"Repair round {rounds} of {self.policy.max_repair_rounds}")
+            mark = staging.mark()
+            feedback = RepairFeedback(rounds, self.verification.new, self.verification.host_fixes)
+            result = await self._run_profile(feedback)
+            if not staging.changed_since(mark):
+                self.verification = replace(self.verification, rounds=rounds)
+        return result
+
+    async def _run_profile(self, feedback: RepairFeedback | None) -> ProfileResult:
+        result = await self.profile.run(self.scope, feedback)
+        self._result = result
         return result
 
     # -- exits ----------------------------------------------------------------------
@@ -514,8 +563,19 @@ class TurnRunner:
         verification = self.verification
         if verification is None:
             verification = self._unverified(None) if self._unseen_changes() else _NO_CHANGE
-        proposal = compute(staging.files(), (), verification, meta, self.info.carried)
-        if self._exit.status == "cancelled":
+        files = staging.files()
+        cancelled = self._exit.status == "cancelled"
+        notes: tuple[ChangeNote, ...] = ()
+        if not cancelled:
+            try:
+                notes = self._change_notes(files)
+            except Exception as exc:  # notes never cost the Proposal; it is then not auto-applied
+                self._internal("change_notes", exc)
+                self._notes_failed = True
+        proposal = compute(files, notes, verification, meta, self.info.carried)
+        if proposal is not None and self._notes_failed:
+            proposal = replace(proposal, auto_accept_eligible=False)
+        if cancelled:
             if proposal is not None:
                 discarded = sum(h.id not in self.info.carried_ids for h in proposal.hunks())
                 if discarded:
@@ -534,8 +594,20 @@ class TurnRunner:
         self.trace.emit(ProposalEvent(proposal=proposal_view(proposal)))
 
     async def _final_auto_accept(self) -> None:
+        """Apply an eligible Proposal when the Project enables auto-accept (agent design §6.6).
+
+        Hunks of a file saved during the Turn no longer match their base
+        version: they go stale and stay open for review. An ineligible
+        Proposal stays open and a notice says why, unless a fatal error ended
+        the Turn (only the closing events follow one, §9.4).
+        """
         proposal = self._proposal
-        if proposal is None or not self.policy.auto_accept or not proposal.auto_accept_eligible:
+        if proposal is None or not self.policy.auto_accept:
+            return
+        if not proposal.auto_accept_eligible:
+            if self._exit.error is None:
+                line = not_auto_applied(self._blockers(proposal))
+                self.trace.emit(NoticeEvent(code="auto_accept_skipped", message=line))
             return
         versions = {c.path: c.base_version for c in proposal.files if c.base_version is not None}
         request = ResolveRequest(
@@ -556,6 +628,8 @@ class TurnRunner:
                 by="auto",
             )
         )
+        if result.applied and not result.closed:
+            self._left = self.desk.get(self.info.project_id, proposal.id)
 
     def _final_record(self) -> None:
         outcome = self._outcome
@@ -622,6 +696,61 @@ class TurnRunner:
     def _unverified(self, reason: Literal["timeout"] | None) -> Verification:
         return Verification("unverified", reason, self._round, 0, 0, (), (), 0, (), False)
 
+    def _change_notes(self, files: Sequence[StagedFile]) -> tuple[ChangeNote, ...]:
+        """The Proposal's notes: its structural changes, then host notes (agent design §7.6).
+
+        Host notes, this Turn's and the carried Proposal's, are kept for the
+        files the Proposal still changes. Without a Root file, no file is
+        reported as not included.
+        """
+        staging = self.scope.staging
+        base = staging.base
+        root = base.root_file or "main.tex"
+        texts = {path: file.text for path, file in base.files.items()}
+        before = build_outline(texts.__getitem__, [*texts, *base.assets], root)
+        after = build_outline(lambda path: staging.read(path).text, staging.paths(), root)
+        notes = [
+            note
+            for note in change_notes(before, after, files)
+            if base.root_file is not None or note.kind != "not_included"
+        ]
+        changed = _changed_paths(files)
+        carried = self.info.carried.notes if self.info.carried is not None else ()
+        for note in (*carried, *staging.notes()):
+            if note.kind in _HOST_ONLY and note.path in changed and note not in notes:
+                notes.append(note)
+        return tuple(notes)
+
+    def _blockers(self, proposal: Proposal) -> tuple[str, ...]:
+        reasons = auto_accept_blockers(
+            self._exit.status, proposal.verification, proposal.notes, proposal.files
+        )
+        if self._notes_failed:
+            reasons = (*reasons, "could not be checked for structural changes")
+        return reasons
+
+    def _auto_accept_lines(self, proposal: Proposal) -> list[str]:
+        """What auto-accept did, or why it did not, for the outcome line; nothing when it is off."""
+        resolved = self._resolved
+        if not self.policy.auto_accept:
+            return []
+        if resolved is None:
+            reasons = self._blockers(proposal)
+            return [not_auto_applied(reasons)] if reasons else []
+        if resolved.closed:
+            return []  # summarize writes the "Applied ..." line
+        if not resolved.applied:
+            paths = list(dict.fromkeys(s.path for s in resolved.stale))
+            return [f"Not auto-applied: {_paths(paths)} changed during the turn; review it."]
+        stale = len(resolved.stale)
+        was, their = ("was", "its file") if stale == 1 else ("were", "their files")
+        return [
+            f"Auto-accept applied {_count(len(resolved.applied), 'change')}; "
+            f"{_count(stale, 'change')} {was} left to review because {their} changed during "
+            "the turn.",
+            "Undo from History.",
+        ]
+
     def _emit_fatal(self) -> None:
         """The error that ended the Turn, after any verification it still allowed."""
         error = self._exit.error
@@ -655,6 +784,7 @@ class TurnRunner:
             outcome = "applied"
         elif proposal is not None:
             outcome = "proposed"
+            proposal = self._left or proposal  # after a partial auto-accept, what is still open
         elif result is not None and result.stop == "clarify":
             outcome = "clarify"
         elif result is not None and result.edit_intent:
@@ -664,7 +794,11 @@ class TurnRunner:
         else:
             outcome = "nothing"
         verdict: Verdict = proposal.verification.verdict if proposal is not None else "no_change"
-        notes = list(self._notes)
+        notes: list[str] = []
+        if proposal is not None:
+            notes.extend(note_sentences(proposal.notes))
+            notes.extend(self._auto_accept_lines(proposal))
+        notes.extend(self._notes)
         if result is not None and result.stop == "gave_up":
             notes.append("Stopped after repeated failed edits.")
         if self._exit.note:
@@ -909,6 +1043,117 @@ def _paths(paths: Sequence[str]) -> str:
 
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+# Notes that share a verb share a sentence: "Removes \input{sections/a} and \section{B}."
+_VERBS: Final[Mapping[str, str]] = {
+    "file_created": "Creates",
+    "file_deleted": "Deletes",
+    "input_removed": "Removes",
+    "heading_removed": "Removes",
+    "label_removed": "Removes",
+    "package_removed": "Removes",
+    "input_added": "Adds",
+    "heading_added": "Adds",
+    "package_added": "Adds",
+}
+_LISTED: Final = 4  # items one sentence names before "and N more"
+
+
+def note_sentences(notes: Sequence[ChangeNote]) -> list[str]:
+    """Change notes in plain words, for the outcome line (agent design §2.2 `turn`).
+
+    For example "Removes \\input{sections/skills}." or "Adds a bibliography
+    entry written by the model; check it." Notes that share a verb share one
+    sentence, and so do bibliography entries; sentences keep the order in
+    which their first note appears.
+    """
+    groups: dict[str, list[str]] = {}
+    for note in notes:
+        verb = _VERBS.get(note.kind)
+        if verb is not None:
+            groups.setdefault(verb, []).append(_note_item(note))
+        elif note.kind == "bib_entry_added":
+            groups.setdefault("", []).append(note.after or "")
+        else:
+            groups.setdefault(_note_sentence(note), [])
+    sentences: list[str] = []
+    for key, items in groups.items():
+        if key == "":
+            sentences.append(
+                "Adds a bibliography entry written by the model; check it."
+                if len(items) == 1
+                else f"Adds {len(items)} bibliography entries written by the model; check them."
+            )
+        elif key in _VERBS.values():
+            sentences.append(f"{key} {_listed(items)}.")
+        else:
+            sentences.append(key)
+    return sentences
+
+
+def not_auto_applied(reasons: Sequence[str]) -> str:
+    """The outcome line's reason a Proposal was left for review (agent design §6.6).
+
+    `reasons` are phrases from `auto_accept_blockers`, as in "Not auto-applied:
+    removes a section; review it."
+    """
+    return f"Not auto-applied: {_listed(reasons)}; review it."
+
+
+def _note_item(note: ChangeNote) -> str:
+    """What a grouped note names: a heading, an \\input, a label, a package or a path."""
+    if note.kind in ("file_created", "file_deleted"):
+        return note.path
+    if note.kind in ("package_added", "package_removed"):
+        return f"\\usepackage{{{note.after or note.before}}}"
+    if note.kind == "label_removed":
+        item = f"\\label{{{note.before}}}"
+        if note.dangling_refs:
+            refs = note.dangling_refs
+            remain = "remains" if refs == 1 else "remain"
+            item += f" ({_count(refs, 'reference')} to it {remain})"
+        return item
+    return note.after or note.before or ""
+
+
+def _note_sentence(note: ChangeNote) -> str:
+    """A note that makes a sentence of its own."""
+    path = note.path
+    if note.kind in ("heading_renamed", "documentclass_changed") and note.before and note.after:
+        verb = "Renames" if note.kind == "heading_renamed" else "Changes"
+        return f"{verb} {note.before} to {note.after}."
+    if note.kind == "not_included":
+        return f"The Root file does not include {path}."
+    if note.kind == "wrapper_stripped":
+        cut = (note.before or "").split("\n")
+        return f"Leaves {_listed(cut)} out of {path}."
+    if note.kind == "equation_no_relation":
+        at = f" at line {note.line}" if note.line is not None else ""
+        return f"An equation in {path}{at} has no relation symbol; check it."
+    if note.kind == "documentclass_changed":
+        return f"Changes the document class in {path}."
+    return f"Changes the preamble of {path}."
+
+
+def _listed(items: Sequence[str]) -> str:
+    """'a', 'a and b', 'a, b and c'; past four items, 'a, b, c, d and 2 more'."""
+    names = list(items)
+    if len(names) > _LISTED:
+        names = [*names[:_LISTED], f"{len(names) - _LISTED} more"]
+    if len(names) <= 1:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _changed_paths(files: Sequence[StagedFile]) -> frozenset[str]:
+    """The paths whose staged text exists and differs from the base."""
+    return frozenset(
+        f.path
+        for f in files
+        if f.staged is not None
+        and (f.base is None or split_lines(f.staged) != split_lines(f.base.text))
+    )
 
 
 def _now() -> str:

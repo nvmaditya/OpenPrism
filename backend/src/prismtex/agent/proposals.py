@@ -10,6 +10,9 @@ Hunk's original lines are found exactly (I5).
 Lines are LF text without terminators. A text's lines are its LF-separated
 pieces, so "a\\nb\\n" and "a\\nb" both have two lines; whether a file ends
 with a line break is kept from the file a Hunk is applied to.
+
+`change_notes` names the structural changes a Proposal makes (§7.6), and
+`auto_accept_blockers` says why auto-accept must leave one for review (§6.6).
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import os
 import re
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -29,6 +33,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from prismtex.agent.errors import AgentError, ProjectBusy, ProposalClosed, ProposalNotFound
+from prismtex.agent.latex import bib_keys
 from prismtex.agent.threads import Resolution
 from prismtex.agent.types import (
     FileState,
@@ -43,7 +48,9 @@ from prismtex.agent.verify import Verification
 from prismtex.errors import FileNotFound, VersionConflict
 from prismtex.history import Checkpoint, History, HistoryError
 from prismtex.layout import DataLayout
+from prismtex.outline import Heading, Outline
 from prismtex.workspace import ProjectStore, decode_text, detect_eol, encode_text
+from prismtex.workspace.text import strip_comment
 
 if TYPE_CHECKING:
     from prismtex.agent.staging import StagedFile
@@ -68,6 +75,8 @@ __all__ = [
     "Rebased",
     "Shifted",
     "Stale",
+    "auto_accept_blockers",
+    "change_notes",
     "compute",
     "join_lines",
     "line_map",
@@ -651,12 +660,7 @@ def compute(
         if change is not None:
             changes.append(change)
     undecided = frozenset(h.id for change in changes for h in change.hunks)
-    eligible = (
-        meta.status == "completed"
-        and verification.verdict == "clean"
-        and not any(note.kind in DESTRUCTIVE for note in notes)
-        and all(change.base_source == "disk" for change in changes)
-    )
+    eligible = not auto_accept_blockers(meta.status, verification, notes, changes)
     turn_ids = tuple(dict.fromkeys([*(carried.turn_ids if carried else ()), meta.turn_id]))
     return Proposal(
         id=meta.turn_id,
@@ -750,6 +754,459 @@ def line_map(change: FileChange) -> LineMap:
     if base_line <= base_count:
         runs.append((base_line, base_count, new_line - base_line))
     return LineMap(change.path, tuple(runs))
+
+
+# -- auto-accept ----------------------------------------------------------------------
+
+
+def auto_accept_blockers(
+    status: TurnStatus,
+    verification: Verification,
+    notes: Sequence[ChangeNote],
+    files: Sequence[FileChange],
+) -> tuple[str, ...]:
+    """Why auto-accept must leave a Proposal for review, in plain words (agent design §6.6).
+
+    Empty when auto-accept may apply it: the Turn completed, the verdict is
+    clean, no note is destructive and every file's base is the disk. Each
+    phrase reads after "Not auto-applied: ", as in "removes a section".
+    """
+    reasons: list[str] = []
+    if status != "completed":
+        reasons.append("comes from a turn that did not finish")
+    if verification.verdict == "regressed":
+        reasons.append("has new compile errors")
+    elif verification.verdict != "clean":
+        reasons.append("was not compile-checked")
+    for note in notes:
+        if note.kind in DESTRUCTIVE:
+            reason = _blocker(note)
+            if reason not in reasons:
+                reasons.append(reason)
+    if any(change.base_source != "disk" for change in files):
+        reasons.append("edits a file with unsaved changes")
+    return tuple(reasons)
+
+
+_BLOCKERS: Final[Mapping[str, str]] = {
+    "input_removed": "stops including a file",
+    "label_removed": "removes a label",
+    "package_removed": "removes a package",
+    "documentclass_changed": "changes the document class",
+    "preamble_changed": "changes the preamble",
+    "file_deleted": "deletes a file",
+    "bib_entry_added": "adds a bibliography entry",
+}
+
+
+def _blocker(note: ChangeNote) -> str:
+    if note.kind in ("heading_removed", "heading_renamed"):
+        verb = "removes" if note.kind == "heading_removed" else "renames"
+        return f"{verb} a {_heading_command(note.before or '') or 'heading'}"
+    return _BLOCKERS[note.kind]
+
+
+# -- change notes (agent design §7.6) ----------------------------------------------------
+
+# Notes are listed kind by kind in this order; within a kind, in document order.
+_NOTE_ORDER: Final[tuple[NoteKind, ...]] = (
+    "file_created",
+    "file_deleted",
+    "not_included",
+    "input_removed",
+    "input_added",
+    "heading_removed",
+    "heading_renamed",
+    "heading_added",
+    "label_removed",
+    "documentclass_changed",
+    "preamble_changed",
+    "package_removed",
+    "package_added",
+    "bib_entry_added",
+    "wrapper_stripped",
+    "equation_no_relation",
+)
+_HEADING_COMMANDS: Final[Mapping[int, str]] = {
+    -1: "part",
+    0: "chapter",
+    1: "section",
+    2: "subsection",
+    3: "subsubsection",
+    4: "paragraph",
+    5: "subparagraph",
+}
+_RENAME_SIMILARITY: Final = 0.8
+_INPUT_COMMAND = re.compile(r"\\(input|include)\s*\{([^{}]*)\}")
+_CLASS_COMMAND = re.compile(r"\\documentclass\s*(?:\[[^\]]*\])?\s*\{[^{}]*\}")
+_PACKAGE_COMMAND = re.compile(r"\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}")
+_BEGIN_DOCUMENT = re.compile(r"\\begin\s*\{document\}")
+_BIB_HEAD = re.compile(r"@\s*([A-Za-z]+)\s*[{(]\s*([^\s,{}()]+)\s*,")
+_HEADING_TEXT = re.compile(r"\\([A-Za-z]+)\{")
+
+
+def _heading_command(text: str) -> str | None:
+    """The command name of a heading as a note writes it: "section" for "\\section{Intro}"."""
+    match = _HEADING_TEXT.match(text)
+    return match[1] if match else None
+
+
+def change_notes(
+    before: Outline, after: Outline, files: Sequence[StagedFile]
+) -> tuple[ChangeNote, ...]:
+    """The structural changes from the base text to the staged text (agent design §7.6).
+
+    `before` is the Outline of the Turn's base, `after` that of the staged
+    text, and `files` the staged files. A note's `line` is the base line for
+    what was removed and the staged line otherwise. Headings and labels are
+    written as LaTeX ("\\section{Intro}", "\\input{sections/a}"), labels,
+    packages and bibliography keys as names.
+
+    - Files created, deleted, and created `.tex` files the Root file never
+      includes (`not_included`).
+    - `\\input` and `\\include` lines removed or added (a line commented out is
+      removed), in files that are part of the document.
+    - Headings: one keeping its `\\label`, or else its level and title, is the
+      same heading; one whose line was rewritten in place to a title at least
+      0.8 similar is renamed; the rest were removed or added. A heading that
+      leaves or joins the document with its whole file (its `\\input` line, or
+      the file itself) is not reported again.
+    - Labels the document no longer defines, with the references still
+      naming them (`dangling_refs`). One that leaves with its file is only
+      reported while references to it remain.
+    - In the Root file's preamble: a changed `\\documentclass` line, and any
+      change other than packages and comments (`preamble_changed`).
+    - Packages loaded or no longer loaded, and bibliography entries added.
+
+    Packages and bibliography entries written by the host have `origin="host"`.
+    Notes never change the verdict.
+    """
+    changed = [f for f in files if _differs(f.base.text if f.base is not None else None, f.staged)]
+    by_path = {f.path: f for f in changed}
+    was_in, now_in = _document(before), _document(after)
+    notes = [
+        *_file_notes(changed, after),
+        *_input_notes(changed, was_in, now_in),
+        *_heading_notes(before, after, by_path, was_in, now_in),
+        *_label_notes(before, after, now_in),
+        *_preamble_notes(by_path.get(before.root_file)),
+        *_package_notes(before, after, changed),
+        *_bib_notes(changed),
+    ]
+    rank = {kind: index for index, kind in enumerate(_NOTE_ORDER)}
+    return tuple(sorted(notes, key=lambda note: rank[note.kind]))
+
+
+def _document(outline: Outline) -> frozenset[str]:
+    """The Root file and every file it includes, directly or not."""
+    seen = {outline.root_file}
+    stack = [outline.root_file]
+    while stack:
+        for target in outline.inputs.get(stack.pop(), ()):
+            if target not in seen:
+                seen.add(target)
+                stack.append(target)
+    return frozenset(seen)
+
+
+def _by_host(staged: StagedFile, lines: Sequence[str]) -> Origin:
+    host = set(staged.host_lines)
+    return "host" if lines and all(line in host for line in lines) else "model"
+
+
+def _file_notes(changed: Sequence[StagedFile], after: Outline) -> list[ChangeNote]:
+    notes: list[ChangeNote] = []
+    for staged in changed:
+        if staged.base is None and staged.staged is not None:
+            origin = _by_host(staged, split_lines(staged.staged))
+            notes.append(ChangeNote("file_created", staged.path, None, None, None, origin=origin))
+            if staged.path.lower().endswith(".tex") and staged.path in after.unincluded:
+                notes.append(ChangeNote("not_included", staged.path, None, None, None))
+        elif staged.base is not None and staged.staged is None:
+            notes.append(ChangeNote("file_deleted", staged.path, None, None, None))
+    return notes
+
+
+def _inputs(text: str) -> list[tuple[str, str, int]]:
+    """(target, the command as written, line) of each `\\input` and `\\include` outside comments."""
+    found: list[tuple[str, str, int]] = []
+    for number, line in enumerate(split_lines(text), start=1):
+        for match in _INPUT_COMMAND.finditer(strip_comment(line)):
+            name = match[2].strip()
+            target = name[:-4] if name.lower().endswith(".tex") else name
+            found.append((target, f"\\{match[1]}{{{name}}}", number))
+    return found
+
+
+def _unmatched(
+    ours: Sequence[tuple[str, str, int]], theirs: Sequence[tuple[str, str, int]]
+) -> list[tuple[str, str, int]]:
+    """The entries of `ours` whose target is not in `theirs` as often (a multiset difference)."""
+    left = Counter(target for target, _, _ in theirs)
+    out: list[tuple[str, str, int]] = []
+    for entry in ours:
+        if left[entry[0]]:
+            left[entry[0]] -= 1
+        else:
+            out.append(entry)
+    return out
+
+
+def _input_notes(
+    changed: Sequence[StagedFile], was_in: frozenset[str], now_in: frozenset[str]
+) -> list[ChangeNote]:
+    notes: list[ChangeNote] = []
+    for staged in changed:
+        if staged.staged is None:
+            continue  # a deleted file is reported as file_deleted
+        base = staged.base
+        old = _inputs(base.text) if base is not None and staged.path in was_in else []
+        new = _inputs(staged.staged) if staged.path in now_in else []
+        for _, command, line in _unmatched(old, new):
+            notes.append(ChangeNote("input_removed", staged.path, line, command, None))
+        for _, command, line in _unmatched(new, old):
+            notes.append(ChangeNote("input_added", staged.path, line, None, command))
+    return notes
+
+
+def _heading_text(heading: Heading) -> str:
+    return f"\\{_HEADING_COMMANDS.get(heading.level, 'section')}{{{heading.title}}}"
+
+
+def _title_similarity(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, a.casefold(), b.casefold(), autojunk=False).ratio()
+
+
+def _opcodes(staged: StagedFile) -> Sequence[tuple[str, int, int, int, int]]:
+    """The diff from the base to the staged text of a modified file; empty otherwise."""
+    if staged.base is None or staged.staged is None:
+        return []
+    old, new = split_lines(staged.base.text), split_lines(staged.staged)
+    return difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+
+
+def _replacing(opcodes: Sequence[tuple[str, int, int, int, int]], line: int) -> range | None:
+    """The staged lines that replace base line `line`, when the diff rewrote it in place."""
+    for tag, i1, i2, j1, j2 in opcodes:
+        if i1 <= line - 1 < i2:
+            return range(j1 + 1, j2 + 1) if tag == "replace" else None
+    return None
+
+
+def _heading_notes(
+    before: Outline,
+    after: Outline,
+    by_path: Mapping[str, StagedFile],
+    was_in: frozenset[str],
+    now_in: frozenset[str],
+) -> list[ChangeNote]:
+    old, new = before.headings, after.headings
+    pairs: dict[int, int] = {}  # index in old -> index in new
+    free = set(range(len(new)))
+
+    def take(i: int, candidates: Iterable[int]) -> None:
+        j = next((j for j in candidates if j in free), None)
+        if j is not None:
+            pairs[i] = j
+            free.discard(j)
+
+    for i, heading in enumerate(old):  # 1. an unchanged \label
+        if heading.label is not None:
+            take(i, (j for j, h in enumerate(new) if h.label == heading.label))
+    for i, heading in enumerate(old):  # 2. the same level and title
+        if i not in pairs:
+            take(
+                i,
+                (
+                    j
+                    for j, h in enumerate(new)
+                    if (h.level, h.title) == (heading.level, heading.title)
+                ),
+            )
+    diffs: dict[str, Sequence[tuple[str, int, int, int, int]]] = {}
+    for i, heading in enumerate(old):  # 3. rewritten in place to a similar title
+        staged = by_path.get(heading.path)
+        if i in pairs or staged is None:
+            continue
+        if heading.path not in diffs:
+            diffs[heading.path] = _opcodes(staged)
+        spots = _replacing(diffs[heading.path], heading.line)
+        if spots is None:
+            continue
+        scored = [
+            (_title_similarity(heading.title, h.title), j)
+            for j, h in enumerate(new)
+            if j in free and h.path == heading.path and h.line in spots
+        ]
+        best = max(scored, default=None, key=lambda item: item[0])
+        if best is not None and best[0] >= _RENAME_SIMILARITY:
+            take(i, (best[1],))
+
+    notes: list[tuple[int, ChangeNote]] = []
+    for i, heading in enumerate(old):
+        if i in pairs:
+            moved = new[pairs[i]]
+            if _heading_text(moved) != _heading_text(heading):
+                at = after.order(moved.path, moved.line)
+                notes.append(
+                    (
+                        at,
+                        ChangeNote(
+                            "heading_renamed",
+                            moved.path,
+                            moved.line,
+                            _heading_text(heading),
+                            _heading_text(moved),
+                        ),
+                    )
+                )
+        elif heading.path in now_in:  # its file is still in the document: the heading went
+            at = before.order(heading.path, heading.line)
+            removed = ChangeNote(
+                "heading_removed", heading.path, heading.line, _heading_text(heading), None
+            )
+            notes.append((at, removed))
+    for j in sorted(free):
+        heading = new[j]
+        staged = by_path.get(heading.path)
+        if heading.path in was_in and (staged is None or staged.base is not None):
+            # its file was in the document already; a new file's headings come with it
+            at = after.order(heading.path, heading.line)
+            added = ChangeNote(
+                "heading_added", heading.path, heading.line, None, _heading_text(heading)
+            )
+            notes.append((at, added))
+    notes.sort(key=lambda item: item[0])
+    return [note for _, note in notes]
+
+
+def _label_notes(before: Outline, after: Outline, now_in: frozenset[str]) -> list[ChangeNote]:
+    notes: list[ChangeNote] = []
+    for key, label in before.labels.items():
+        if key in after.labels:
+            continue
+        dangling = after.ref_counts.get(key, 0)
+        if label.path not in now_in and not dangling:
+            continue  # it left the document with its file, and nothing refers to it
+        notes.append(
+            ChangeNote("label_removed", label.path, label.line, key, None, dangling_refs=dangling)
+        )
+    return notes
+
+
+def _class_line(lines: Sequence[str]) -> tuple[str, int] | None:
+    """The `\\documentclass` command (whitespace collapsed) and its line."""
+    for number, line in enumerate(lines, start=1):
+        match = _CLASS_COMMAND.search(strip_comment(line))
+        if match:
+            return " ".join(match[0].split()), number
+    return None
+
+
+def _preamble(lines: Sequence[str]) -> list[tuple[str, int]] | None:
+    """The preamble lines that are more than packages and comments, normalized, with their lines.
+
+    None when there is no `\\begin{document}`.
+    """
+    kept: list[tuple[str, int]] = []
+    for number, line in enumerate(lines, start=1):
+        code = strip_comment(line)
+        if _BEGIN_DOCUMENT.search(code):
+            return kept
+        rest = _PACKAGE_COMMAND.sub(" ", _CLASS_COMMAND.sub(" ", code))
+        if rest.strip():
+            kept.append((" ".join(rest.split()), number))
+    return None
+
+
+def _preamble_notes(root: StagedFile | None) -> list[ChangeNote]:
+    if root is None or root.base is None or root.staged is None:
+        return []  # a created or deleted Root file is a file note
+    old, new = split_lines(root.base.text), split_lines(root.staged)
+    notes: list[ChangeNote] = []
+    was, now = _class_line(old), _class_line(new)
+    if (was and was[0].replace(" ", "")) != (now and now[0].replace(" ", "")):
+        notes.append(
+            ChangeNote(
+                "documentclass_changed",
+                root.path,
+                now[1] if now else was[1] if was else None,
+                was[0] if was else None,
+                now[0] if now else None,
+            )
+        )
+    old_pre, new_pre = _preamble(old), _preamble(new)
+    if old_pre is None or new_pre is None:
+        return notes
+    a, b = [text for text, _ in old_pre], [text for text, _ in new_pre]
+    if a == b:
+        return notes
+    opcodes = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+    first = next(op for op in opcodes if op[0] != "equal")
+    line = new_pre[first[3]][1] if first[3] < first[4] else old_pre[first[1]][1]
+    removed = any(i1 < i2 for tag, i1, i2, _, _ in opcodes if tag != "equal")
+    added = [
+        new[new_pre[j][1] - 1]
+        for tag, _, _, j1, j2 in opcodes
+        if tag != "equal"
+        for j in range(j1, j2)
+    ]
+    origin: Origin = "model" if removed else _by_host(root, added)
+    notes.append(ChangeNote("preamble_changed", root.path, line, None, None, origin=origin))
+    return notes
+
+
+def _package_at(
+    changed: Sequence[StagedFile], name: str, *, staged: bool
+) -> tuple[StagedFile, int, str] | None:
+    """The changed file, line number and line that load `name`, in the base or the staged text."""
+    for file in changed:
+        text = file.staged if staged else (file.base.text if file.base is not None else None)
+        for number, line in enumerate(split_lines(text or ""), start=1):
+            for match in _PACKAGE_COMMAND.finditer(strip_comment(line)):
+                if name in (part.strip() for part in match[1].split(",")):
+                    return file, number, line
+    return None
+
+
+def _package_notes(
+    before: Outline, after: Outline, changed: Sequence[StagedFile]
+) -> list[ChangeNote]:
+    notes: list[ChangeNote] = []
+    for name in sorted(before.packages - after.packages):
+        found = _package_at(changed, name, staged=False)
+        path, line = (found[0].path, found[1]) if found else (before.root_file, None)
+        notes.append(ChangeNote("package_removed", path, line, name, None))
+    for name in sorted(after.packages - before.packages):
+        found = _package_at(changed, name, staged=True)
+        if found is None:
+            notes.append(ChangeNote("package_added", after.root_file, None, None, name))
+            continue
+        file, line, text = found
+        origin = _by_host(file, [text])
+        notes.append(ChangeNote("package_added", file.path, line, None, name, origin=origin))
+    return notes
+
+
+def _bib_notes(changed: Sequence[StagedFile]) -> list[ChangeNote]:
+    notes: list[ChangeNote] = []
+    for staged in changed:
+        if not staged.path.lower().endswith(".bib") or staged.staged is None:
+            continue
+        known = set(bib_keys(staged.base.text)) if staged.base is not None else set[str]()
+        heads: dict[str, int] = {}
+        lines = split_lines(staged.staged)
+        for number, line in enumerate(lines, start=1):
+            match = _BIB_HEAD.search(line)
+            if match and match[1].lower() not in ("comment", "preamble", "string"):
+                heads.setdefault(match[2], number)
+        for key in dict.fromkeys(bib_keys(staged.staged)):
+            if key in known:
+                continue
+            line = heads.get(key)
+            origin = _by_host(staged, [lines[line - 1]]) if line is not None else "model"
+            notes.append(ChangeNote("bib_entry_added", staged.path, line, None, key, origin=origin))
+    return notes
 
 
 # -- the desk ---------------------------------------------------------------------

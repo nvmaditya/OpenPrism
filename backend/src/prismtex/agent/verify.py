@@ -683,7 +683,8 @@ def _strip_wrappers(staging: Staging, root: str, new: Sequence[DiagnosticView]) 
 
     For each file other than the Root file with a new error that names
     `\\documentclass`, `\\begin{document}` or `\\end{document}` in its message
-    or its line. Lines the file had in the base are never touched.
+    or its line. Lines the file had in the base are never touched. Each strip
+    leaves a `wrapper_stripped` note in Staging.
     """
     paths = dict.fromkeys(
         item.file
@@ -695,6 +696,8 @@ def _strip_wrappers(staging: Staging, root: str, new: Sequence[DiagnosticView]) 
     )
     if not paths:
         return []
+    from prismtex.agent.proposals import ChangeNote  # proposals imports this module
+
     files = {f.path: f for f in staging.files()}
     notes: list[str] = []
     for path in paths:
@@ -704,7 +707,11 @@ def _strip_wrappers(staging: Staging, root: str, new: Sequence[DiagnosticView]) 
         base_text = staged.base.text if staged.base is not None else ""
         text, removed = _strip_added_lines(base_text, staged.staged)
         if removed and _host_write(staging, path, text):
-            notes.append(f"removed {_listed(dict.fromkeys(removed))} from {path}")
+            cut = tuple(dict.fromkeys(removed))
+            notes.append(f"removed {_listed(cut)} from {path}")
+            staging.note(
+                ChangeNote("wrapper_stripped", path, None, "\n".join(cut), None, origin="host")
+            )
     return notes
 
 

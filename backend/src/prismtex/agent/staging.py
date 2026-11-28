@@ -9,6 +9,8 @@ overlay. `Staging.files` hands the result to `proposals.compute`.
 Every write goes through the path policy and the extension allowlist
 (`check_source_path`), a 1 MiB limit and a control-character check, and
 raises ToolError with a stable code when one of them refuses (invariant I6).
+Host operations whose effect the staged text cannot show, such as wrappers
+stripped from a new file, leave a ChangeNote with `note`.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from types import MappingProxyType
 from typing import Final, Literal
 
 from prismtex.agent.proposals import (
+    ChangeNote,
     Hunk,
     Proposal,
     join_lines,
@@ -241,6 +244,7 @@ class Staging:
             path: dict.fromkeys(lines) for path, lines in (host_lines or {}).items()
         }
         self._changes = 0
+        self._notes: list[ChangeNote] = []
 
     @classmethod
     def open(cls, base: TurnBase, carry: Proposal | None) -> tuple[Staging, CarryReport]:
@@ -332,6 +336,15 @@ class Staging:
             raise ToolError("not_found", f"There is no file '{path}'.", path=path)
         self._set(rel, None, old, by)
         return StagedChange(rel, "delete", None)
+
+    def note(self, note: ChangeNote) -> None:
+        """Record a host operation the staged text cannot show (agent design §7.6), once."""
+        if note not in self._notes:
+            self._notes.append(note)
+
+    def notes(self) -> tuple[ChangeNote, ...]:
+        """The notes recorded with `note`, in order."""
+        return tuple(self._notes)
 
     def mark(self) -> int:
         """A counter that every effective change increments."""

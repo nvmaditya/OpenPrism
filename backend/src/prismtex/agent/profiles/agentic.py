@@ -73,6 +73,7 @@ __all__ = [
     "EDITOR_RADIUS",
     "EXCERPT_TOKENS",
     "QUESTION_NOTE",
+    "REPAIR_SHOWN",
     "AgenticProfile",
     "repair_message",
 ]
@@ -80,6 +81,7 @@ __all__ = [
 QUESTION_NOTE: Final = "This is a question: answer it and change nothing."
 EXCERPT_TOKENS: Final = 9_000  # the forced read is capped here (agent design §4.1)
 EDITOR_RADIUS: Final = 20  # numbered lines around the selection or cursor (agent design §5.1)
+REPAIR_SHOWN: Final = 5  # new problems a Repair round message shows
 
 # Caps of the agentic volatile block, in estimated tokens (agent design §5.3).
 _PROJECT_CAP: Final = 1_000
@@ -323,18 +325,26 @@ class AgenticProfile:
 def repair_message(feedback: RepairFeedback, staging: Staging) -> str:
     """The user message of a Repair round (agent design §4.2 step 7).
 
-    Each new error is `file:line: message` with ±1 numbered lines of the staged
-    text, the error line marked " > ".
+    "Your changes introduced N new compile error(s) (repair round r of 2):",
+    then each new problem as `file:line: message` with ±1 numbered lines of the
+    staged text, the problem line marked " > " (at most `REPAIR_SHOWN`), then
+    the host repairs already made, then "Fix the error with the edit tools and
+    change nothing else." When some new problems are warnings (an undefined
+    citation or reference), the message says "problem" instead of "error".
     """
-    problems = [d for d in feedback.new if d.severity == "error"] or list(feedback.new)
+    problems = list(feedback.new)
     count = len(problems)
+    noun = "error" if all(d.severity == "error" for d in problems) else "problem"
+    nouns = noun if count == 1 else f"{noun}s"
     lines = [
-        f"Your changes introduced {count} new compile error{'' if count == 1 else 's'} "
+        f"Your changes introduced {count} new compile {nouns} "
         f"(repair round {feedback.round} of {MAX_REPAIR_ROUNDS}):"
     ]
-    for problem in problems:
+    for problem in problems[:REPAIR_SHOWN]:
         lines.extend(diagnostic_block(problem, staging, radius=1))
-    tail = f"Fix the error{'' if count == 1 else 's'} with the edit tools and change nothing else."
+    if count > REPAIR_SHOWN:
+        lines.append(f"[{count - REPAIR_SHOWN} more not shown.]")
+    tail = f"Fix the {nouns} with the edit tools and change nothing else."
     if feedback.host_fixes:
         tail = f"The host already {' and '.join(feedback.host_fixes)}. {tail}"
     lines.append(tail)

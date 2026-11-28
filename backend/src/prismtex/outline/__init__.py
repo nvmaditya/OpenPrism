@@ -105,6 +105,7 @@ class Outline:
     headings: tuple[Heading, ...]  # document order, following the \input graph
     inputs: Mapping[str, tuple[str, ...]]  # file -> the files its \input / \include lines name
     labels: Mapping[str, LabelInfo]  # in document order; the first definition of a key wins
+    ref_counts: Mapping[str, int]  # reference commands per key, whether it is defined or not
     environments: tuple[EnvSpan, ...]  # document order of their \begin lines
     bib_files: tuple[str, ...]  # from \bibliography and \addbibresource, whether present or not
     bib_keys: frozenset[str]  # entry keys of the bib_files that exist
@@ -246,6 +247,7 @@ def build_outline(read: Callable[[str], str], paths: Iterable[str], root_file: s
                 for key, (path, line) in walk.labels.items()
             }
         ),
+        ref_counts=MappingProxyType(dict(walk.refs)),
         environments=tuple(span for _, span in environments),
         bib_files=tuple(walk.bib_files),
         bib_keys=frozenset(bib_keys),

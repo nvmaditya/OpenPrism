@@ -44,6 +44,7 @@ from prismtex.agent.latex import (
     strip_fragment_wrappers,
     wire_bibliography,
 )
+from prismtex.agent.proposals import ChangeNote
 from prismtex.agent.providers import ToolCall
 from prismtex.agent.providers.toolcalls import parse_tool_arguments
 from prismtex.agent.staging import StagedText, Staging, ToolError
@@ -759,16 +760,22 @@ class ToolBox:
     async def _create(self, args: Mapping[str, Any]) -> _Done:
         text: str = args["text"]
         notes: list[str] = []
+        cut: tuple[str, ...] = ()
         if str(args["path"]).lower().endswith(".tex"):
             stripped, removed = strip_fragment_wrappers(text)
             if removed and not any(r.startswith("\\documentclass") for r in removed):
-                text = stripped
+                text, cut = stripped, removed
                 notes.append(
                     f"Removed {' and '.join(removed)}: an included file is part of the "
                     "document, not a document of its own."
                 )
         change = self._staging.create(args["path"], text, by="model")
         path = change.path
+        if cut:
+            wrappers = "\n".join(dict.fromkeys(cut))
+            self._staging.note(
+                ChangeNote("wrapper_stripped", path, None, wrappers, None, origin="host")
+            )
         if path.lower().endswith(".tex"):
             try:
                 unincluded = path in self._outline().unincluded
