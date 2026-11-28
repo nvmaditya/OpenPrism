@@ -85,7 +85,11 @@ PART_ORDER: Final = (
 )
 
 _OPEN_LINE = re.compile(r"<<<\s*REPLACEMENT(?:\s+([0-9A-Fa-f]{4}))?")
-_CLOSE_LINE = re.compile(r"REPLACEMENT(?:\s+([0-9A-Fa-f]{4}))?\s*>>>")
+# Small models often close the block like an XML tag (`</REPLACEMENT>>>`,
+# `</REPLACEMENT>>`, `</REPLACEMENT>`), so a slash prefix and one to three
+# `>` also close it.
+_CLOSE_LINE = re.compile(r"(?:<?/\s*)?REPLACEMENT(?:\s+([0-9A-Fa-f]{4}))?\s*>{1,3}")
+_CLOSE_STARTS: Final = ("REPLACEMENT", "/REPLACEMENT", "</REPLACEMENT")
 _FENCE_OPEN = re.compile(r"\s*```[\w+#.-]*\s*")
 _FENCE_CLOSE = re.compile(r"\s*```\s*")
 _NUMBER_PREFIX = re.compile(r"[ \t]*(?:>[ \t]*)?(\d+)\|(?: |$)")
@@ -390,7 +394,7 @@ class RewriteParser:
         start = line.lstrip()
         if not start:
             return True
-        could_close = CLOSE_WORD.startswith(start) or start.startswith(CLOSE_WORD)
+        could_close = any(w.startswith(start) or start.startswith(w) for w in _CLOSE_STARTS)
         could_fence = "```".startswith(start) or start.startswith("```")
         if self._state == "inside":
             number = _NUMBER_START.fullmatch(start) is not None

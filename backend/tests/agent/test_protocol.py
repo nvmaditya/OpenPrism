@@ -272,3 +272,27 @@ def test_identical_text_is_unchanged_and_needed_packages_and_bare_equations_are_
     assert again.packages == ()
     loaded = check("x", "y \\toprule", loaded=frozenset({"booktabs"}))
     assert loaded.packages == ()
+
+
+@pytest.mark.parametrize(
+    "close",
+    ["</REPLACEMENT>>>", "</REPLACEMENT>>", "</REPLACEMENT>", "/REPLACEMENT>>>", "REPLACEMENT>>"],
+)
+def test_rewrite_parser_accepts_xml_style_close_markers(close: str) -> None:
+    # qwen3 4B closed its block this way in a live Turn, every time it was asked.
+    body = "Prior work relies on message passing \\cite{kipf2017}. The method is evaluated."
+    reply = f"<<<REPLACEMENT\n{body}\n{close}\nAdded one sentence."
+    parser = RewriteParser(PLAIN)
+    items = feed_all(parser, reply)
+    result = parser.finish("end")
+    assert isinstance(result, Rewrite)
+    assert result.text == body
+    assert close not in streamed(items, BlockText)
+
+
+def test_an_xml_style_open_tag_is_not_a_close_marker() -> None:
+    parser = RewriteParser(PLAIN)
+    feed_all(parser, "<<<REPLACEMENT\nText with <REPLACEMENT> in it.\nREPLACEMENT>>>\n")
+    result = parser.finish("end")
+    assert isinstance(result, Rewrite)
+    assert result.text == "Text with <REPLACEMENT> in it."
