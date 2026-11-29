@@ -54,7 +54,7 @@ async def run_turn(
     *,
     lines: tuple[str, int, int] | None = ("main.tex", 9, 9),
     rules: tuple[FakeRule, ...] = (),
-    fixture: str = "paper",
+    fixture: testing.Fixture = "paper",
 ) -> tuple[TurnOutcome, list[Envelope], FakeModel, testing.TestEnv]:
     model = FakeModel(script, spec=QWEN)
     agent, env = testing.make_test_agent(
@@ -340,11 +340,27 @@ async def test_question_turn_answers_from_the_forced_read_and_never_compiles(
 
 
 @pytest.mark.anyio
-async def test_edit_with_no_target_asks_where_without_a_model_step(tmp_path: Path) -> None:
-    outcome, _, model, env = await run_turn(tmp_path, [], "Improve the flow", lines=None)
-    assert model.calls == [] and env.compiler.calls == []
+async def test_edit_with_no_target_routes_and_a_clarify_route_asks_where(tmp_path: Path) -> None:
+    route = '{"action": "clarify", "targets": [], "question": null}'
+    outcome, _, model, env = await run_turn(
+        tmp_path, [step(say(route))], "Improve the flow", lines=None
+    )
+    [call] = model.calls  # the router Step only
+    assert call.system == PromptSet.load().text("router") and env.compiler.calls == []
     assert (outcome.outcome, outcome.reply) == ("clarify", CLARIFY_QUESTION)
     assert outcome.summary == "Asked where to make the change. Nothing was changed."
+
+
+@pytest.mark.anyio
+async def test_edit_in_a_project_with_no_place_to_route_asks_where_without_a_model_step(
+    tmp_path: Path,
+) -> None:
+    empty = {"main.tex": "\\documentclass{article}\n\\begin{document}\n\\end{document}\n"}
+    outcome, _, model, _ = await run_turn(
+        tmp_path, [], "Improve the flow", lines=None, fixture=empty
+    )
+    assert model.calls == []
+    assert (outcome.outcome, outcome.reply) == ("clarify", CLARIFY_QUESTION)
 
 
 @pytest.mark.anyio

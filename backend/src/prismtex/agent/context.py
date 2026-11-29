@@ -114,18 +114,22 @@ STUBBED_TOOL_RESULT: Final = (
     "[This tool result was removed to fit the model's context. Call the tool again if you need it.]"
 )
 
-PromptName = Literal["agentic", "guided_rewrite", "guided_answer", "router"]
+PromptName = Literal["agentic", "guided_rewrite", "guided_answer", "router", "bibtex"]
 PROMPT_FILES: Final[Mapping[PromptName, str]] = MappingProxyType(
     {
         "agentic": "agentic.md",
         "guided_rewrite": "guided_rewrite.md",
         "guided_answer": "guided_answer.md",
         "router": "router.md",
+        "bibtex": "bibtex.md",
     }
 )
 # The prompts of each Profile; the first is its default system string.
 PROFILE_PROMPTS: Final[Mapping[ProfileName, tuple[PromptName, ...]]] = MappingProxyType(
-    {"agentic": ("agentic",), "guided": ("guided_rewrite", "guided_answer", "router")}
+    {
+        "agentic": ("agentic",),
+        "guided": ("guided_rewrite", "guided_answer", "router", "bibtex"),
+    }
 )
 
 _COMMANDS: Final[Mapping[int, str]] = MappingProxyType(

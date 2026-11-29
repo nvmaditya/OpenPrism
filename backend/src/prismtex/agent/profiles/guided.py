@@ -5,21 +5,27 @@ Turn:
 
 1. **Locate.** `locate` picks the action and at most four Regions (rules 1 to
    7). A compile-fix request waits for the Baseline's Diagnostics first. When
-   no rule matches, the Turn asks where to change (the router Step comes later).
+   no rule matches, a `route` Step (rule 8) has the model choose among
+   numbered candidates; it replies with indexes only, and a reply that
+   cannot be used asks where to change.
 2. **Answer.** A question gets one `reply` Step with the forced read as
    `<excerpt>` and the `guided_answer` prompt; nothing is staged or compiled.
-3. **Rewrite.** Otherwise the Baseline starts and each Region gets one `draft`
+3. **Recipes.** Remove, rename, insert and cite run as recipes (`recipes.py`):
+   the host does the structural work and hands only new text to the rewrite
+   below.
+4. **Rewrite.** Otherwise the Baseline starts and each Region gets one `draft`
    Step, in document order: `region`, then the block text as `rewrite_delta`
    and the prose as `token` events. The reply is read by `RewriteParser`; a
    block cut off at the output limit is sent again with the output raised to
    4,096, or split in two; a reply that cannot be read, or text that fails a
    check, is re-asked once (a re-ask is a Step, not a Repair round), and is
    otherwise left out with `notice(malformed_reply)`.
-4. **Stage.** Text that passes `check_rewrite` replaces its Region's lines,
-   bottom-up within a file; `\\usepackage` lines and packages the new text
-   needs become host Hunks in the Root file; host notes go to Staging. Each
-   Region's span in the staged text is tracked.
-5. **Repair.** Each new problem goes to the target that holds its line, or
+5. **Stage.** Text that passes `check_rewrite` replaces its Region's lines,
+   bottom-up within a file; text for an insertion point is set off from the
+   lines around it by blank lines; `\\usepackage` lines and packages the new
+   text needs become host Hunks in the Root file; host notes go to Staging.
+   Each Region's span in the staged text is tracked.
+6. **Repair.** Each new problem goes to the target that holds its line, or
    the nearest one before it; that target's first message is sent again
    unchanged, with the reply that was staged and one short message after it.
 """
@@ -33,7 +39,7 @@ from typing import ClassVar, Final, Literal
 
 from prismtex.agent.context import PRIORITY, ContextAssembler, Part, TokenBudget
 from prismtex.agent.events import DecisionRecord, NoticeEvent, RegionEvent, RewriteDeltaEvent
-from prismtex.agent.latex import apply_edits, bib_keys, cite_keys, ensure_package
+from prismtex.agent.latex import apply_edits, cite_keys, ensure_package
 from prismtex.agent.profiles.locate import (
     CLARIFY_QUESTION,
     NeedsRouter,
@@ -43,7 +49,10 @@ from prismtex.agent.profiles.locate import (
     is_compile_fix,
     line_mapper,
     locate,
+    parse_route,
+    place_route,
     region_text,
+    router_call,
 )
 from prismtex.agent.profiles.protocol import (
     MAX_REWRITE_OUTPUT,
@@ -56,11 +65,19 @@ from prismtex.agent.profiles.protocol import (
     RewriteParser,
     Truncated,
     check_rewrite,
+    cite_key_part,
     malformed_reask,
     markers_part,
+    missing_cite_reask,
     region_part,
     render_rewrite,
     rewrite_output,
+)
+from prismtex.agent.profiles.recipes import (
+    heading_title,
+    known_bib_keys,
+    renamed_heading,
+    run_recipe,
 )
 from prismtex.agent.providers import Message, ModelCall, TextBlock
 from prismtex.agent.staging import Staging, ToolError
@@ -118,6 +135,8 @@ class _Target:
     span: tuple[int, int] | None = None  # its lines in the staged text, once staged
     reply: Message | None = None  # the reply whose text was staged
     prose: str = ""
+    cite: tuple[str, ...] = ()  # keys the new text must cite (the cite recipe)
+    retitle: bool = False  # a heading line: only the title of the reply is used (rename)
 
 
 @dataclass(frozen=True)
@@ -168,6 +187,8 @@ class GuidedProfile:
         self._refusal: str | None = None
         self._trimmed_noticed = False
         self._commands: frozenset[str] | None = None
+        self._diagnostics: tuple[DiagnosticView, ...] = ()  # the Baseline's, in staged lines
+        self._told: list[str] = []  # the host's sentences for the reply (recipes)
         self.new_keys: set[str] = set()  # bibliography keys this Turn adds
 
     @property
@@ -184,9 +205,24 @@ class GuidedProfile:
         if feedback is not None:
             return await self._repair(scope, feedback)
         if self._started:
-            return ProfileResult(self._reply(), "idle", True)
+            return ProfileResult(self.reply(), "idle", True)
         self._started = True
         return await self._first(scope)
+
+    # -- what recipes use (`recipes.Rewriter`) ----------------------------------------
+
+    def tell(self, sentence: str) -> None:
+        """Add a sentence of the host's to the Turn's reply."""
+        if sentence and sentence not in self._told:
+            self._told.append(sentence)
+
+    def reply(self) -> str:
+        """The Turn's reply: each target's prose, then the host's sentences."""
+        return "\n".join(dict.fromkeys([*(t.prose for t in self._targets if t.prose), *self._told]))
+
+    def refused(self, category: str | None) -> None:
+        """Record the category of a refused Step."""
+        self._refusal = category
 
     # -- the first run ---------------------------------------------------------------
 
@@ -213,27 +249,25 @@ class GuidedProfile:
             chars_per_token=scope.context.estimator.chars_per_token,
         )
         if isinstance(found, NeedsRouter):
-            scope.emit(
-                DecisionRecord(
-                    kind="locate", choice="router", detail={"candidates": len(found.candidates)}
-                )
-            )
-            plan = Plan("clarify", (), "8", question=CLARIFY_QUESTION)
+            routed = await self._ask_router(scope, found, outline)
+            if isinstance(routed, ProfileResult):
+                return routed  # the Provider refused the router Step
+            plan = routed
         else:
             plan = found
-            scope.emit(
-                DecisionRecord(
-                    kind="locate",
-                    choice=plan.rule,
-                    detail={
-                        "action": plan.action,
-                        "targets": [
-                            {"path": r.path, "lines": [r.start_line, r.end_line], "kind": r.kind}
-                            for r in plan.targets
-                        ],
-                    },
-                )
+        scope.emit(
+            DecisionRecord(
+                kind="locate",
+                choice=plan.rule,
+                detail={
+                    "action": plan.action,
+                    "targets": [
+                        {"path": r.path, "lines": [r.start_line, r.end_line], "kind": r.kind}
+                        for r in plan.targets
+                    ],
+                },
             )
+        )
         self._plan = plan
         for code, message in plan.notices:
             scope.emit(NoticeEvent(code=code, message=message))
@@ -245,19 +279,56 @@ class GuidedProfile:
             return ProfileResult(plan.question or CLARIFY_QUESTION, "clarify", True)
         if plan.action == "answer":
             return await self._answer(scope, plan, outline)
-        return await self._rewrite(scope, plan, outline, diagnostics)
+        self._diagnostics = tuple(diagnostics)
+        result = await run_recipe(plan, scope, self)
+        if result is not None:
+            return result
+        return await self.rewrite(scope, plan)
 
-    async def _rewrite(
-        self,
-        scope: TurnScope,
-        plan: Plan,
-        outline: Outline,
-        diagnostics: Sequence[DiagnosticView],
+    async def _ask_router(
+        self, scope: TurnScope, needs: NeedsRouter, outline: Outline
+    ) -> Plan | ProfileResult:
+        """Locate rule 8: one `route` Step chooses among the numbered candidates."""
+        scope.emit(
+            DecisionRecord(
+                kind="locate", choice="router", detail={"candidates": len(needs.candidates)}
+            )
+        )
+        if not needs.candidates or _steps_left(scope) < 1:
+            return Plan("clarify", (), "8", question=CLARIFY_QUESTION)
+        system = scope.context.system("guided", scope.spec, prompt="router")
+        call = router_call(needs.candidates, scope.request.message, system)
+        result = await scope.steps.run(call, kind="route")
+        if result.stop == "refusal":
+            self._refusal = result.refusal_category
+            return ProfileResult(result.text.strip(), "refused", True)
+        route = parse_route(result.text, needs.candidates)
+        return place_route(
+            scope.staging,
+            outline,
+            scope.request,
+            route,
+            chars_per_token=scope.context.estimator.chars_per_token,
+        )
+
+    async def rewrite(
+        self, scope: TurnScope, plan: Plan, *, cite: Sequence[str] = (), retitle: bool = False
     ) -> ProfileResult:
+        """One draft Step per target of `plan`, in document order, then staging (steps 4 and 5).
+
+        `cite`: keys the new text must cite (the cite recipe), shown as
+        `<cite_key>`; text that leaves one out is re-asked once. `retitle`:
+        each target is a heading line, and only the title in the reply is
+        put into it (the rename recipe).
+        """
+        outline = _outline(scope)
+        self.new_keys.update(cite)
         self._system = scope.context.system("guided", scope.spec)
         facts = self._facts(scope)
         queue = [
-            self._target(scope, i, region, outline, diagnostics)
+            self._target(
+                scope, i, region, outline, self._diagnostics, cite=tuple(cite), retitle=retitle
+            )
             for i, region in enumerate(plan.targets)
         ]
         self._targets = list(queue)
@@ -276,7 +347,7 @@ class GuidedProfile:
                 break
             if isinstance(outcome, _Split):
                 pieces = [
-                    self._target(scope, len(self._targets) + k, piece, outline, diagnostics)
+                    self._target(scope, len(self._targets) + k, piece, outline, self._diagnostics)
                     for k, piece in enumerate(outcome.pieces)
                 ]
                 self._targets.extend(pieces)
@@ -284,7 +355,7 @@ class GuidedProfile:
             elif isinstance(outcome, _Accepted):
                 accepted.append((target, outcome))
         self._stage(scope, accepted)
-        return ProfileResult(self._reply(), "refused" if refused else "idle", True)
+        return ProfileResult(self.reply(), "refused" if refused else "idle", True)
 
     # -- one target ------------------------------------------------------------------
 
@@ -295,6 +366,9 @@ class GuidedProfile:
         region: Region,
         outline: Outline,
         diagnostics: Sequence[DiagnosticView],
+        *,
+        cite: tuple[str, ...] = (),
+        retitle: bool = False,
     ) -> _Target:
         """The first message of a Region's Step, packed within the budget (agent design §5.2)."""
         context = scope.context
@@ -311,6 +385,7 @@ class GuidedProfile:
             region_part(region, text),
             _focus_part(region),
             self._bib_keys_part(scope, region, text, context),
+            cite_key_part(cite),
             context.memory_part(scope.memory, profile="guided", cap=_MEMORY_CAP),
             markers_part(frame),
             context.request_part(scope.request.message),
@@ -342,7 +417,7 @@ class GuidedProfile:
         )
         sent = [replace(p, text=packed.texts[p.key]) for p in kept if p.key in packed.texts]
         call = render_rewrite(region, sent, frame, self._system)
-        return _Target(index, region, text, frame, call.messages[0])
+        return _Target(index, region, text, frame, call.messages[0], cite=cite, retitle=retitle)
 
     async def _draft(
         self,
@@ -373,7 +448,10 @@ class GuidedProfile:
                 if max_output < MAX_REWRITE_OUTPUT and not raised and spare:
                     raised, max_output = True, MAX_REWRITE_OUTPUT
                     continue
-                pieces = _halves(scope.staging, target.region) if first else None
+                # A cite target stays whole: the citation must land in one Step's text.
+                pieces = (
+                    _halves(scope.staging, target.region) if first and not target.cite else None
+                )
                 if pieces is not None:
                     scope.emit(
                         NoticeEvent(
@@ -395,21 +473,38 @@ class GuidedProfile:
             if isinstance(parsed, Answer):
                 target.prose = parsed.prose
                 return None
+            new_text: str | None = parsed.text
+            if target.retitle:  # only the title is the model's; the line stays the host's
+                title = heading_title(parsed.text)
+                new_text = renamed_heading(current, title) if title is not None else None
+            if new_text is None:
+                if not reasked and spare:
+                    reasked = True
+                    messages = [*messages, result.message, _user(malformed_reask(frame))]
+                    continue
+                _left_out(scope, target, "could not be read")
+                return None
             check = check_rewrite(
                 current,
-                parsed.text,
+                new_text,
                 in_preamble=_in_preamble(facts, target),
                 known_keys=facts.known_keys | frozenset(self.new_keys),
                 loaded=facts.loaded,
                 path=target.region.path,
                 commands=facts.commands,
             )
-            if check.reask is not None:
+            reask = check.reask
+            if reask is None and target.cite:
+                cited = set(cite_keys(check.text))
+                missing = [key for key in target.cite if key not in cited]
+                if missing:
+                    reask = missing_cite_reask(missing)
+            if reask is not None:
                 if not reasked and spare:
                     reasked = True
-                    messages = [*messages, result.message, _user(check.reask)]
+                    messages = [*messages, result.message, _user(reask)]
                     continue
-                _left_out(scope, target, "failed a check: " + check.reask.split(". ")[0])
+                _left_out(scope, target, "failed a check: " + reask.split(". ")[0])
                 return None
             target.prose = parsed.prose
             if check.unchanged:
@@ -462,22 +557,27 @@ class GuidedProfile:
                 text = staging.read(path).text
             except ToolError:
                 continue
-            placed: list[tuple[_Target, _Accepted, int]] = []
+            placed: list[tuple[_Target, _Accepted, int, tuple[int, int]]] = []
             floor: int | None = None
             for target, done in items:
                 region = target.region
                 if floor is not None and region.end_line >= floor:
                     continue  # overlaps a Region staged already
-                applied = replace_lines(text, region.start_line, region.end_line, done.check.text)
+                new, pads = done.check.text, (0, 0)
+                if region.insertion:
+                    new, pads = _set_off(text, region, new)
+                applied = replace_lines(text, region.start_line, region.end_line, new)
                 text = applied.text
-                placed.append((target, done, applied.end_line - applied.start_line + 1))
+                placed.append((target, done, applied.end_line - applied.start_line + 1, pads))
                 floor = region.start_line
             if not self._write(scope, path, text, by="model"):
                 continue
             shift = 0
-            for target, done, count in sorted(placed, key=lambda p: p[0].region.start_line):
+            for target, done, count, (before, after) in sorted(
+                placed, key=lambda p: p[0].region.start_line
+            ):
                 start = target.region.start_line + shift
-                target.span = (start, start + count - 1)
+                target.span = (start + before, start + count - 1 - after)  # without the blanks
                 target.reply = done.reply
                 old = target.region.end_line - target.region.start_line + 1
                 shift += count - old
@@ -494,7 +594,10 @@ class GuidedProfile:
         except ToolError:
             return
         start, end = target.span
-        applied = replace_lines(text, start, end, done.check.text)
+        new = done.check.text
+        if target.region.insertion:  # the blank lines around it are staged already
+            new = "\n".join(_trimmed(new.split("\n")))
+        applied = replace_lines(text, start, end, new)
         if not self._write(scope, path, applied.text, by="model"):
             return
         count = applied.end_line - applied.start_line + 1
@@ -559,7 +662,7 @@ class GuidedProfile:
     async def _repair(self, scope: TurnScope, feedback: RepairFeedback) -> ProfileResult:
         staged = [t for t in self._targets if t.span is not None and t.reply is not None]
         if not staged:
-            return ProfileResult(self._reply(), "idle", True)
+            return ProfileResult(self.reply(), "idle", True)
         self._remap(scope.staging)
         outline = _outline(scope)
         routed = _route(feedback.new, staged, outline)
@@ -585,10 +688,10 @@ class GuidedProfile:
                 first=False,
             )
             if outcome is _REFUSED:
-                return ProfileResult(self._reply(), "refused", True)
+                return ProfileResult(self.reply(), "refused", True)
             if isinstance(outcome, _Accepted):
                 self._stage_one(scope, target, outcome)
-        return ProfileResult(self._reply(), "idle", True)
+        return ProfileResult(self.reply(), "idle", True)
 
     def _remap(self, staging: Staging) -> None:
         """Follow host repairs made since this Profile's last write (packages, wrappers)."""
@@ -652,16 +755,7 @@ class GuidedProfile:
                         continue
             self._commands = known_commands(texts)
         outline = _outline(scope)
-        keys = outline.bib_keys
-        if not outline.bib_files:  # no bibliography wired: every .bib file counts
-            found: set[str] = set()
-            for path in staging.paths():
-                if path.lower().endswith(".bib"):
-                    try:
-                        found.update(bib_keys(staging.read(path).text))
-                    except ToolError:
-                        continue
-            keys = frozenset(found)
+        keys = known_bib_keys(staging, outline)
         root = staging.base.root_file
         root_text: str | None = None
         if root is not None:
@@ -688,9 +782,6 @@ class GuidedProfile:
                 body += f", and {more} more"
             renderings.append(f"<bib_keys>\n{body}\n</bib_keys>")
         return _fitting("bib_keys", list(dict.fromkeys(renderings)), context, _BIB_KEYS_CAP)
-
-    def _reply(self) -> str:
-        return "\n".join(dict.fromkeys(t.prose for t in self._targets if t.prose))
 
 
 # -- the Repair message ------------------------------------------------------------------
@@ -977,6 +1068,31 @@ def _in_staged_lines(
             continue
         out.append(replace(d, line=line_mapper(base.text, text)(d.line)))
     return tuple(out)
+
+
+def _trimmed(lines: Sequence[str]) -> list[str]:
+    """The lines without blank lines at either end."""
+    first = next((i for i, line in enumerate(lines) if line.strip()), len(lines))
+    last = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), -1)
+    return list(lines[first : last + 1])
+
+
+def _set_off(text: str, region: Region, new: str) -> tuple[str, tuple[int, int]]:
+    """Text for an insertion point, with one blank line against each text line beside it.
+
+    Returns the text and how many blank lines it gained before and after.
+    """
+    body = _trimmed(new.split("\n"))
+    if not body:
+        return new, (0, 0)
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    above = lines[region.end_line - 1] if 1 <= region.end_line <= len(lines) else ""
+    below = lines[region.start_line - 1] if 1 <= region.start_line <= len(lines) else ""
+    before = 1 if above.strip() else 0
+    after = 1 if below.strip() else 0
+    return "\n".join([*([""] * before), *body, *([""] * after)]), (before, after)
 
 
 def _halves(staging: Staging, region: Region) -> tuple[Region, ...] | None:

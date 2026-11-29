@@ -17,6 +17,9 @@ changed. LaTeX never passes through JSON, so nothing is unescaped.
   fence around the whole body and a uniform `NN| ` line-number prefix.
 - `check_rewrite` runs the checks of §4.3 step 7, cheapest first, before
   anything is staged.
+- `bibtex_block` reads the reply of the cite recipe's entry Step: one entry
+  between a line `<<<BIBTEX` and a line `BIBTEX>>>`, with the same tolerance
+  for prose, fences and close markers written like an XML tag.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from prismtex.agent.context import PRIORITY, Part
 from prismtex.agent.latex import (
     cite_keys,
     environments_balanced,
+    find_bib_entry,
     packages_needed,
     split_usepackages,
     strip_fragment_wrappers,
@@ -44,6 +48,8 @@ from prismtex.agent.text import escape_damage, known_commands
 from prismtex.workspace.text import strip_comment
 
 __all__ = [
+    "BIBTEX_CLOSE",
+    "BIBTEX_OPEN",
     "MAX_REWRITE_OUTPUT",
     "PART_ORDER",
     "REWRITE_HEADROOM",
@@ -57,9 +63,13 @@ __all__ = [
     "RewriteCheck",
     "RewriteParser",
     "Truncated",
+    "bibtex_block",
+    "bibtex_reask",
     "check_rewrite",
+    "cite_key_part",
     "malformed_reask",
     "markers_part",
+    "missing_cite_reask",
     "region_part",
     "render_rewrite",
     "rewrite_output",
@@ -67,6 +77,8 @@ __all__ = [
 
 OPEN_WORD: Final = "<<<REPLACEMENT"
 CLOSE_WORD: Final = "REPLACEMENT"
+BIBTEX_OPEN: Final = "<<<BIBTEX"
+BIBTEX_CLOSE: Final = "BIBTEX>>>"
 MAX_REWRITE_OUTPUT: Final = 4_096  # the output cap of a rewrite Step (agent design §4.7)
 REWRITE_HEADROOM: Final = 256  # output a rewrite reserves beyond 1.5 times its Region
 
@@ -79,6 +91,7 @@ PART_ORDER: Final = (
     "after",
     "focus",
     "bib_keys",
+    "cite_key",
     "memory",
     "markers",
     "request",
@@ -90,6 +103,9 @@ _OPEN_LINE = re.compile(r"<<<\s*REPLACEMENT(?:\s+([0-9A-Fa-f]{4}))?")
 # `>` also close it.
 _CLOSE_LINE = re.compile(r"(?:<?/\s*)?REPLACEMENT(?:\s+([0-9A-Fa-f]{4}))?\s*>{1,3}")
 _CLOSE_STARTS: Final = ("REPLACEMENT", "/REPLACEMENT", "</REPLACEMENT")
+# The BibTeX block of the cite recipe drifts the same way.
+_BIBTEX_OPEN_LINE = re.compile(r"<{2,3}\s*BIBTEX|<\s*BIBTEX\s*>", re.IGNORECASE)
+_BIBTEX_CLOSE_LINE = re.compile(r"(?:<?/\s*)?BIBTEX\s*>{1,3}", re.IGNORECASE)
 _FENCE_OPEN = re.compile(r"\s*```[\w+#.-]*\s*")
 _FENCE_CLOSE = re.compile(r"\s*```\s*")
 _NUMBER_PREFIX = re.compile(r"[ \t]*(?:>[ \t]*)?(\d+)\|(?: |$)")
@@ -174,6 +190,21 @@ def markers_part(frame: Frame) -> Part | None:
 def malformed_reask(frame: Frame) -> str:
     """The one re-ask after a reply whose block could not be read (agent design §4.3)."""
     return f"Write the complete new text between a line {frame.open} and a line {frame.close}."
+
+
+def missing_cite_reask(keys: Sequence[str]) -> str:
+    """The one re-ask after text that leaves out a key the cite recipe gave."""
+    cites = " and ".join(f"\\cite{{{key}}}" for key in keys)
+    listed = ", ".join(keys)
+    return f"Your text does not cite {listed}. Add {cites} where the request asks. {_REWRITE_AGAIN}"
+
+
+def cite_key_part(keys: Sequence[str]) -> Part | None:
+    """`<cite_key>`: the keys a cite recipe's text must cite; None without keys."""
+    if not keys:
+        return None
+    text = "<cite_key>\n" + ", ".join(keys) + "\n</cite_key>"
+    return Part("cite_key", text, True, PRIORITY["request"])
 
 
 def region_part(region: Region, text: str) -> Part:
@@ -446,6 +477,41 @@ class RewriteParser:
 
 def _is_fence(line: str) -> bool:
     return _FENCE_OPEN.fullmatch(line) is not None
+
+
+# -- the BibTeX block --------------------------------------------------------------------
+
+
+def bibtex_block(reply: str) -> str | None:
+    """The entry text of a cite recipe's reply; None when the reply holds no entry.
+
+    The body of the first `<<<BIBTEX` block, without fence lines; a block
+    that is never closed runs to the end of the reply. A close marker may
+    be written like an XML tag (`</BIBTEX>>>`, `</BIBTEX>`). With no block,
+    the first balanced `@type{...}` entry in the reply. The text is not
+    parsed here: an entry that does not parse gets one re-ask.
+    """
+    lines = reply.replace("\r\n", "\n").split("\n")
+    start = next(
+        (i for i, line in enumerate(lines) if _BIBTEX_OPEN_LINE.fullmatch(line.strip())), None
+    )
+    if start is None:
+        found = find_bib_entry(reply)
+        return found.strip() if found is not None else None
+    end = next(
+        (j for j in range(start + 1, len(lines)) if _BIBTEX_CLOSE_LINE.fullmatch(lines[j].strip())),
+        len(lines),
+    )
+    body = "\n".join(line for line in lines[start + 1 : end] if not _is_fence(line)).strip()
+    return body or None
+
+
+def bibtex_reask(reason: str) -> str:
+    """The one re-ask after a BibTeX block that could not be read."""
+    return (
+        f"Your entry could not be read: {reason} Write exactly one BibTeX entry between a line "
+        f"{BIBTEX_OPEN} and a line {BIBTEX_CLOSE}."
+    )
 
 
 def _merged(items: list[Prose | BlockText]) -> list[Prose | BlockText]:

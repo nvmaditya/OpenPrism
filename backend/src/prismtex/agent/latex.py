@@ -32,19 +32,23 @@ from typing import Literal
 from prismtex.outline import Heading, Outline
 
 __all__ = [
+    "BibEntry",
     "BibError",
     "BibErrorReason",
     "BibResult",
     "Edit",
     "add_bib_entry",
     "apply_edits",
+    "bib_entries",
     "bib_keys",
     "cite_keys",
     "ensure_package",
     "environments_balanced",
+    "find_bib_entry",
     "insert_after_anchor",
     "insertion_point",
     "packages_needed",
+    "parse_bib_entry",
     "split_usepackages",
     "strip_fragment_wrappers",
     "unbalanced_environment",
@@ -493,6 +497,35 @@ def wire_bibliography(
     return (Edit(root_file, before_end, tuple(lines), "added " + " and ".join(lines)),)
 
 
+def parse_bib_entry(entry: str) -> BibEntry:
+    """`entry` as exactly one BibTeX entry, parsed strictly; BibError("parse") otherwise."""
+    return _parse_entry(entry)
+
+
+def bib_entries(bib_text: str) -> tuple[BibEntry, ...]:
+    """The entries of a `.bib` text that parse, in file order; others are left out."""
+    found: list[BibEntry] = []
+    for span in _bib_entries(bib_text):
+        if span.closed and (entry := _try_parse_entry(bib_text[span.start : span.end])):
+            found.append(entry)
+    return tuple(found)
+
+
+def find_bib_entry(text: str) -> str | None:
+    """The first `@type{...}` entry in free text, such as a message, as written; None without one.
+
+    The entry's braces must balance. `@string`, `@preamble` and `@comment`
+    are not entries. The entry is not parsed: `parse_bib_entry` does that.
+    """
+    for head in _BIB_AT.finditer(text):
+        if head.group(1).lower() in _BIB_NON_ENTRIES or head.group(2) != "{":
+            continue
+        close = _bib_close(text, head.start(2))
+        if close is not None:
+            return text[head.start() : close + 1]
+    return None
+
+
 def bib_keys(bib_text: str) -> tuple[str, ...]:
     """The entry keys of a `.bib` text in file order, each once.
 
@@ -522,10 +555,18 @@ class _BibSpan:
 
 
 @dataclass(frozen=True)
-class _Entry:
-    kind: str  # lowercased
+class BibEntry:
+    """One parsed BibTeX entry.
+
+    A field value is normalized for comparison: a braced or quoted value or a
+    number is written `{text}` with its spaces collapsed, an `@string` name is
+    lowercased, and parts joined with `#` are written ` # `. The normalized
+    value is itself valid BibTeX.
+    """
+
+    kind: str  # the entry type, lowercased
     key: str
-    fields: Mapping[str, str]  # lowercased name -> normalized value
+    fields: Mapping[str, str]  # lowercased name -> normalized value, in entry order
     text: str  # the entry as given, stripped, with LF line breaks
 
 
@@ -582,7 +623,7 @@ def _bib_close(text: str, at: int) -> int | None:
     return None
 
 
-def _parse_entry(entry: str) -> _Entry:
+def _parse_entry(entry: str) -> BibEntry:
     text = entry.replace("\r\n", "\n").replace("\r", "\n").strip()
     head = _ENTRY_HEAD.match(text)
     if head is None:
@@ -596,10 +637,10 @@ def _parse_entry(entry: str) -> _Entry:
     if text[close + 1 :].strip():
         raise BibError("parse", "Give exactly one entry: there is text after its closing brace.")
     fields = _parse_fields(text, head.end(), close)
-    return _Entry(kind, head.group(3), MappingProxyType(fields), text)
+    return BibEntry(kind, head.group(3), MappingProxyType(fields), text)
 
 
-def _try_parse_entry(entry: str) -> _Entry | None:
+def _try_parse_entry(entry: str) -> BibEntry | None:
     try:
         return _parse_entry(entry)
     except BibError:

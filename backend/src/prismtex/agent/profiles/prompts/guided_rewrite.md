@@ -4,6 +4,7 @@ The message gives you these parts:
 - <region>: the passage to rewrite. Only this text can change. An empty region marks a place: write only the new text that goes there.
 - <before> and <after>: the lines around the region, for context only. Never copy them into your reply.
 - <focus>, if present: the exact text inside the region to change. Change only that text and keep the rest of the region exactly as it is.
+- <cite_key>, if present: the key of the work the author asks to cite. Add \cite with that key where the request asks.
 - <outline>, <diagnostics>, <memory> and <bib_keys>: background about the document and earlier requests.
 - <markers>, if present: the two marker lines to use instead of the plain ones.
 - <request>: what the author wants.

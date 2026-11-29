@@ -25,27 +25,39 @@ The first rule that matches with confidence wins:
 A Region holds at most 2,500 estimated tokens or 120 lines; a larger one is
 split at blank lines outside environments (`notice(region_split)`). A Plan has
 at most 4 targets; work left over gets `notice(continued_later)`. When no rule
-matches, `locate` returns `NeedsRouter` with numbered candidates (the router
-Step is rule 8).
+matches, `locate` returns `NeedsRouter` with numbered candidates.
+
+8. The router Step (§4.3 step 4): `router_call` lists the candidates, the
+   headings and paragraph openings of the active file, at most 40, and asks
+   for JSON that `ROUTE_SCHEMA` constrains. `parse_route` reads the reply,
+   which carries indexes only; invalid JSON or an index that is not listed
+   gives `clarify`. `place_route` shapes the chosen places as the rules do:
+   a heading stands for its section.
 
 The action comes from the message: `answer` for a question (its targets are the
 forced read of §4.1), `insert`, `remove`, `rename` and `cite` for the recipe
 shapes, `rewrite` otherwise. "Add a sentence" rewrites the last paragraph of
-the target. `locate` is pure: it reads only what it is given.
+the target. A section name that matches more than one heading gives a recipe
+request `clarify`, naming the headings. `locate` is pure: it reads only what it
+is given.
 """
 
 from __future__ import annotations
 
 import bisect
 import difflib
+import json
 import math
 import re
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
-from typing import Final, Literal
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from types import MappingProxyType
+from typing import Any, Final, Literal, cast
 
 from prismtex.agent.events import NoticeCode, RegionKind
+from prismtex.agent.latex import insertion_point
 from prismtex.agent.profiles import classify_intent
+from prismtex.agent.providers import Message, ModelCall, TextBlock
 from prismtex.agent.staging import Staging, ToolError
 from prismtex.agent.threads import RegionRef, ThreadMemory, TurnRecord
 from prismtex.agent.types import EditorContext, TurnRequest
@@ -60,6 +72,8 @@ __all__ = [
     "MAX_TARGETS",
     "REGION_LINES",
     "REGION_TOKENS",
+    "ROUTER_OUTPUT",
+    "ROUTE_SCHEMA",
     "Action",
     "Candidate",
     "NeedsRouter",
@@ -70,7 +84,11 @@ __all__ = [
     "is_compile_fix",
     "line_mapper",
     "locate",
+    "parse_new_title",
+    "parse_route",
+    "place_route",
     "region_text",
+    "router_call",
 ]
 
 REGION_TOKENS: Final = 2_500  # estimated tokens a Region may hold (agent design §4.7)
@@ -78,15 +96,49 @@ REGION_LINES: Final = 120
 MAX_TARGETS: Final = 4
 DIAGNOSTIC_RADIUS: Final = 6  # lines on each side of a Baseline error (rule 4)
 MAX_CANDIDATES: Final = 40  # numbered candidates of a router Step
+ROUTER_OUTPUT: Final = 256  # output a router Step reserves (agent design §4.7)
 CLARIFY_QUESTION: Final = "Which part should I change? Select it or name the section."
 
 Action = Literal["rewrite", "insert", "answer", "remove", "rename", "cite", "clarify"]
+RouteAction = Literal["rewrite", "insert", "answer", "clarify"]
+
+# The JSON a router Step replies with (agent design §4.3 step 4). It carries
+# indexes into the numbered candidates, never LaTeX.
+ROUTE_SCHEMA: Final[Mapping[str, Any]] = MappingProxyType(
+    {
+        "type": "object",
+        "properties": MappingProxyType(
+            {
+                "action": MappingProxyType(
+                    {"type": "string", "enum": ("rewrite", "insert", "answer", "clarify")}
+                ),
+                "targets": MappingProxyType(
+                    {"type": "array", "items": MappingProxyType({"type": "integer"})}
+                ),
+                "question": MappingProxyType(
+                    {
+                        "anyOf": (
+                            MappingProxyType({"type": "string"}),
+                            MappingProxyType({"type": "null"}),
+                        )
+                    }
+                ),
+            }
+        ),
+        "required": ("action", "targets", "question"),
+        "additionalProperties": False,
+    }
+)
 
 _MEMORY_RECORDS: Final = 3  # Turn records rule 2 looks back over (the guided <memory>)
 _RUN_WORDS: Final = (4, 12)  # word runs rule 5 tries, longest first
 _RUN_SOURCE_WORDS: Final = 60  # words of the message rule 5 reads
 _OPENING_CHARS: Final = 80  # characters of a paragraph opening in a candidate
 _DEFAULT_CHARS_PER_TOKEN: Final = 3.0
+_RECIPES: Final[frozenset[Action]] = frozenset({"insert", "remove", "rename", "cite"})
+_WHICH_SHOWN: Final = 4  # headings a "which section" question names
+_QUESTION_CHARS: Final = 300  # a router's question is cut here
+_TITLE_CHARS: Final = 120  # a parsed rename title is at most this long
 
 
 # -- records -------------------------------------------------------------------------
@@ -118,7 +170,7 @@ class Region:
 class Plan:
     """What a guided Turn does: an action, its targets in document order, and why.
 
-    `rule` is the locate rule that fired ("1" to "7", or "excerpt" for a
+    `rule` is the locate rule that fired ("1" to "8", or "excerpt" for a
     question's forced read), for the Trace. `question` is the clarifying
     question of a `clarify` Plan. `new_title` is a rename's parsed title.
     `notices` are (code, message) pairs to emit, such as `region_split`.
@@ -134,13 +186,18 @@ class Plan:
 
 @dataclass(frozen=True)
 class Candidate:
-    """A numbered place a router Step may choose: a heading or a paragraph opening."""
+    """A numbered place a router Step may choose: a heading or a paragraph opening.
+
+    A heading's lines are its whole section; `text` is the heading line, or
+    the paragraph's opening words.
+    """
 
     index: int  # 1-based
     path: str
     start_line: int
     end_line: int
     text: str
+    kind: Literal["section", "paragraph"] = "paragraph"
 
 
 @dataclass(frozen=True)
@@ -196,7 +253,20 @@ _REMOVE = re.compile(
     r"\b(?:remove|delete|drop)\w*\b[^.?!]{0,60}?\b(?:sections?|subsections?|chapters?|parts?)\b",
     re.IGNORECASE,
 )
+# Something smaller than a section named before it: "remove the first paragraph of
+# the Method section" removes that paragraph, which is a rewrite, not the recipe.
+_PART_OF_SECTION = re.compile(
+    r"\b(?:paragraphs?|sentences?|lines?|words?|items?|bullets?|figures?|tables?|equations?"
+    r"|citations?|references?|footnotes?|examples?)\b",
+    re.IGNORECASE,
+)
 _RENAME = re.compile(r"\b(?:renam\w*|retitl\w*)\b", re.IGNORECASE)
+# What a rename names when it is not a heading: "rename the variable x to y" is a rewrite.
+_NOT_A_HEADING = re.compile(
+    r"\b(?:variables?|symbols?|macros?|commands?|labels?|keys?|figures?|tables?|equations?"
+    r"|notations?|terms?|words?|functions?|parameters?|files?|methods? (?:called|named))\b",
+    re.IGNORECASE,
+)
 _CITE = re.compile(
     r"\bcit(?:e|es|ed|ing|ation|ations)\b|\badd\w*\b[^.?!]{0,30}?\breferences?\b"
     r"|@[A-Za-z]+\s*\{",
@@ -236,6 +306,46 @@ _END_DOCUMENT = re.compile(r"\\end\s*\{document\}")
 _PROSE_COMMAND = re.compile(r"\\[A-Za-z@]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})*|\$[^$]*\$|[{}]")
 _PROSE_WORD = re.compile(r"[A-Za-z]{3,}")
 _EDGE_PUNCTUATION = ".,;:!?()[]{}\"'“”‘’`"
+_HEADING_COMMANDS: Final = {
+    -1: "part",
+    0: "chapter",
+    1: "section",
+    2: "subsection",
+    3: "subsubsection",
+    4: "paragraph",
+    5: "subparagraph",
+}
+# A rename's new title: a quoted phrase after "to", else what follows the last "to".
+_TITLE_QUOTED = re.compile(
+    r"\bto\s+(?:\"([^\"\n]+)\"|“([^”\n]+)”|‘([^’\n]+)’|``([^\n]+?)''|'([^'\n]+)')",
+    re.IGNORECASE,
+)
+_TITLE_TO = re.compile(r"\bto\s+", re.IGNORECASE)
+_TITLE_END = re.compile(r"(?:\s*,?\s*please)?\s*[.!]*\s*$", re.IGNORECASE)
+# Words that start a description of a title, not a title: "to something shorter".
+_NOT_A_TITLE: Final = frozenset(
+    {
+        "a",
+        "an",
+        "anything",
+        "be",
+        "better",
+        "describe",
+        "fit",
+        "less",
+        "make",
+        "match",
+        "more",
+        "read",
+        "reflect",
+        "say",
+        "show",
+        "something",
+        "sound",
+        "suit",
+        "use",
+    }
+)
 
 
 def is_compile_fix(message: str) -> bool:
@@ -243,13 +353,43 @@ def is_compile_fix(message: str) -> bool:
     return _COMPILE_FIX.search(message) is not None
 
 
+def parse_new_title(message: str) -> str | None:
+    """A rename's new title: `to "..."`, else `to X` at the end of the message; None if neither.
+
+    A trailing "please" and full stop are dropped. Text that reads as a
+    description of a title ("to something shorter", "to be clearer") is no
+    title, so the recipe asks the model for one.
+    """
+    quoted = list(_TITLE_QUOTED.finditer(message))
+    if quoted:
+        title = " ".join(next(g for g in quoted[-1].groups() if g).split())
+        return title or None
+    found = list(_TITLE_TO.finditer(message))
+    if not found:
+        return None
+    tail = _TITLE_END.sub("", message[found[-1].end() :])
+    if "\n" in tail.strip():
+        return None
+    title = " ".join(tail.split()).strip("\"'“”‘’`.,;:!")
+    if not title or len(title) > _TITLE_CHARS:
+        return None
+    if title.split()[0].casefold() in _NOT_A_TITLE:
+        return None
+    return title
+
+
 def _action(message: str, question: bool) -> tuple[Action, bool]:
     """The action of a request, and whether it adds a sentence (§4.3 step 2)."""
     if question:
         return "answer", False
-    if _RENAME.search(message):
-        return "rename", False
-    if _REMOVE.search(message):
+    rename = _RENAME.search(message)
+    if rename is not None:
+        named = message[rename.end() :]
+        to = list(_TITLE_TO.finditer(named))
+        if not _NOT_A_HEADING.search(named[: to[-1].start()] if to else named):
+            return "rename", False
+    remove = _REMOVE.search(message)
+    if remove is not None and not _PART_OF_SECTION.search(remove[0]):
         return "remove", False
     if _INSERT.search(message):
         return "insert", False
@@ -417,6 +557,7 @@ class _Found:
     spans: tuple[tuple[str, int, int, RegionKind, Heading | None, str | None], ...]
     notices: tuple[tuple[NoticeCode, str], ...] = ()
     more: tuple[str, int] | None = None  # where work left for later starts
+    question: str | None = None  # the rule matched more than one place: ask which
 
 
 def locate(
@@ -442,21 +583,23 @@ def locate(
         return Plan("clarify", (), "none", question=CLARIFY_QUESTION)
     if action == "answer":
         return Plan("answer", _forced_read(doc, editor, message), "excerpt")
+    title = parse_new_title(message) if action == "rename" else None
+    where = message.replace(title, " ") if title else message  # a new title names no place
 
     rules: tuple[Callable[[], _Found | None], ...] = (
         lambda: _rule_selection(doc, editor),
         lambda: _rule_anaphor(doc, editor, message, memory),
         lambda: _rule_deictic(doc, editor, message),
         lambda: _rule_compile_fix(doc, message, diagnostics),
-        lambda: _rule_phrase(doc, editor, message),
-        lambda: _rule_heading(doc, editor, message),
+        lambda: _rule_phrase(doc, editor, where),
+        lambda: _rule_heading(doc, editor, where, action),
         lambda: _rule_whole(doc, editor, message),
     )
     found = next((f for f in (rule() for rule in rules) if f is not None), None)
     if found is None:
         active = editor.path if editor is not None else None
         return NeedsRouter(candidates(view, outline, active))
-    return _plan(doc, action, sentence, found)
+    return _plan(doc, action, sentence, found, new_title=title)
 
 
 def _usable_editor(doc: _Doc, editor: EditorContext | None) -> EditorContext | None:
@@ -465,8 +608,12 @@ def _usable_editor(doc: _Doc, editor: EditorContext | None) -> EditorContext | N
     return editor
 
 
-def _plan(doc: _Doc, action: Action, sentence: bool, found: _Found) -> Plan:
+def _plan(
+    doc: _Doc, action: Action, sentence: bool, found: _Found, *, new_title: str | None = None
+) -> Plan:
     """Shape what a rule found for the action, cap the Regions, and order them."""
+    if found.question is not None:
+        return Plan("clarify", (), found.rule, question=found.question)
     notices = list(found.notices)
     regions: list[Region] = []
     for path, start, end, kind, heading, focus in found.spans:
@@ -493,7 +640,13 @@ def _plan(doc: _Doc, action: Action, sentence: bool, found: _Found) -> Plan:
         )
     if not regions:
         return Plan("clarify", (), found.rule, question=CLARIFY_QUESTION, notices=tuple(notices))
-    return Plan(action, tuple(regions), found.rule, notices=tuple(dict.fromkeys(notices)))
+    return Plan(
+        action,
+        tuple(regions),
+        found.rule,
+        new_title=new_title,
+        notices=tuple(dict.fromkeys(notices)),
+    )
 
 
 def _shape(
@@ -512,7 +665,12 @@ def _shape(
     if action == "rename" and heading is not None:
         return path, heading.line, heading.line, "section"
     if action == "insert":
-        after = end if heading is None else heading.end_line
+        after = end
+        if heading is not None:
+            try:
+                after = insertion_point(doc.outline_of(path), heading, where="end")[1]
+            except ValueError:  # pragma: no cover: the heading comes from that Outline
+                after = heading.end_line
         return path, after + 1, after, "insertion"
     if sentence and kind in ("section", "file"):
         last = _last_paragraph(doc, path, start, end)
@@ -700,7 +858,11 @@ def _rule_anaphor(
         return None
     spans: list[tuple[str, int, int, RegionKind, Heading | None, str | None]] = []
     unchanged = record is memory.records[-1] and not memory.since_last_turn
+    # After a citation, "it" is the cited text, not the bibliography entry the Turn added.
+    texts = any(not ref.path.lower().endswith(".bib") for ref in record.targets)
     for ref, added in zip(record.targets, _added_chunks(record), strict=True):
+        if texts and ref.path.lower().endswith(".bib"):
+            continue
         found = _refind(doc, ref, added, unchanged=unchanged)
         if found is not None:
             spans.append((ref.path, found[0], found[1], "previous", None, None))
@@ -918,13 +1080,32 @@ def _phrase_found(doc: _Doc, path: str, first: int, last: int) -> _Found:
 # Rule 6 --------------------------------------------------------------------------------
 
 
-def _rule_heading(doc: _Doc, editor: EditorContext | None, message: str) -> _Found | None:
+def _rule_heading(
+    doc: _Doc, editor: EditorContext | None, message: str, action: Action
+) -> _Found | None:
     named = _named_headings(doc, editor.path if editor is not None else None, message)
+    if len(named) > 1 and action in _RECIPES:
+        return _Found("6", (), question=_which_section(named))
     if len(named) != 1:
         return None
     [heading] = named
     start, end = _section_body(doc, heading)
     return _Found("6", ((heading.path, start, end, "section", heading, None),))
+
+
+def _which_section(headings: Sequence[Heading]) -> str:
+    """The question a recipe asks when a section name matches several headings."""
+    shown = [f"{_heading_text(h)} ({h.path} line {h.line})" for h in headings[:_WHICH_SHOWN]]
+    more = len(headings) - len(shown)
+    if more:
+        listed = f"{', '.join(shown)} or {more} more"
+    else:
+        listed = f"{', '.join(shown[:-1])} or {shown[-1]}"
+    return f"Which section do you mean: {listed}? Select it, or name it by its label or number."
+
+
+def _heading_text(heading: Heading) -> str:
+    return f"\\{_HEADING_COMMANDS.get(heading.level, 'section')}{{{heading.title}}}"
 
 
 def _named_headings(doc: _Doc, active: str | None, message: str) -> list[Heading]:
@@ -1132,8 +1313,8 @@ def candidates(view: Staging, outline: Outline, active: str | None) -> tuple[Can
     lines = doc.lines(path)
     if not lines:
         return ()
-    places: list[tuple[int, int, str]] = [
-        (h.line, h.end_line, lines[h.line - 1].strip()) for h in doc.headings(path)
+    places: list[tuple[int, int, str, Literal["section", "paragraph"]]] = [
+        (h.line, h.end_line, lines[h.line - 1].strip(), "section") for h in doc.headings(path)
     ]
     first, last = doc.body(path) if path == outline.root_file else (1, len(lines))
     previous: tuple[int, int] | None = None
@@ -1146,9 +1327,198 @@ def candidates(view: Staging, outline: Outline, active: str | None) -> tuple[Can
             opening = " ".join(lines[found[0] - 1].split())
             if len(opening) > _OPENING_CHARS:
                 opening = opening[: _OPENING_CHARS - 3].rstrip() + "..."
-            places.append((found[0], found[1], opening))
+            places.append((found[0], found[1], opening, "paragraph"))
     places.sort(key=lambda place: place[0])
     return tuple(
-        Candidate(i, path, a, b, text)
-        for i, (a, b, text) in enumerate(places[:MAX_CANDIDATES], start=1)
+        Candidate(i, path, a, b, text, kind)
+        for i, (a, b, text, kind) in enumerate(places[:MAX_CANDIDATES], start=1)
     )
+
+
+# -- the router Step (rule 8) ----------------------------------------------------------
+
+
+def router_call(candidates: Sequence[Candidate], request: str, system: str) -> ModelCall:
+    """The call of a router Step: the numbered candidates and the request, JSON out.
+
+    One user message, no tools, `ROUTER_OUTPUT` output tokens and
+    `response_schema=ROUTE_SCHEMA`. At most `MAX_CANDIDATES` are listed.
+    """
+    listed = "\n".join(f"{c.index}. {c.text}" for c in candidates[:MAX_CANDIDATES])
+    text = f"<candidates>\n{listed}\n</candidates>\n<request>\n{request}\n</request>"
+    return ModelCall(
+        system=system,
+        messages=(Message("user", (TextBlock(text),)),),
+        tools=(),
+        max_output_tokens=ROUTER_OUTPUT,
+        response_schema=ROUTE_SCHEMA,
+    )
+
+
+def parse_route(reply: str, candidates: Sequence[Candidate]) -> Plan:
+    """The Plan a router reply names, with rule "8"; `clarify` when the reply cannot be used.
+
+    The reply's first JSON object with an "action" is read, after prose or a
+    code fence before it; a trailing comma, a missing closing brace and
+    Python's None, True and False are forgiven. `targets` must be indexes of
+    `candidates` (an integer, or a list of them); text, an index that is not
+    listed, or no target for an edit gives `clarify`. The targets are the
+    candidates' own lines, in document order, at most 4; an insertion keeps
+    only the first index given. A `clarify` reply's question is used when it
+    has one.
+    """
+    data = _route_json(reply)
+    if data is None:
+        return _CLARIFY_ROUTE
+    action = data.get("action")
+    if not isinstance(action, str):
+        return _CLARIFY_ROUTE
+    action = action.strip().casefold()
+    if action == "clarify":
+        asked = data.get("question")
+        question = " ".join(asked.split())[:_QUESTION_CHARS] if isinstance(asked, str) else ""
+        return Plan("clarify", (), "8", question=question or CLARIFY_QUESTION)
+    routed = _ROUTE_ACTIONS.get(action)
+    indexes = _indexes(data.get("targets"))
+    by_index = {c.index: c for c in candidates}
+    if routed is None or not indexes or any(i not in by_index for i in indexes):
+        return _CLARIFY_ROUTE
+    if routed == "insert":
+        chosen = [by_index[indexes[0]]]
+    else:
+        chosen = [by_index[i] for i in sorted(set(indexes))][:MAX_TARGETS]
+    regions = tuple(Region(c.path, c.start_line, c.end_line, c.kind, c.text) for c in chosen)
+    return Plan(routed, regions, "8")
+
+
+def place_route(
+    view: Staging,
+    outline: Outline,
+    request: TurnRequest,
+    route: Plan,
+    *,
+    chars_per_token: float = _DEFAULT_CHARS_PER_TOKEN,
+) -> Plan:
+    """The Plan of a router's choice, shaped for the request as the locate rules shape theirs.
+
+    A heading candidate stands for its section: an answer reads the whole
+    section, an edit gets its body, an insertion its end. The message's own
+    action wins when it is a recipe (insert, remove, rename, cite) or "add a
+    sentence"; otherwise the router's action is used.
+    """
+    if route.action == "clarify" or not route.targets:
+        return route
+    doc = _Doc(view, outline, chars_per_token)
+    if route.action == "answer":
+        regions: list[Region] = []
+        for region in route.targets:
+            heading = _heading_at(doc, region) if region.kind == "section" else None
+            if heading is not None:
+                regions.append(_whole_section(doc, heading))
+            else:
+                a, b = region.start_line, region.end_line
+                label = doc.label(region.path, a, b, "paragraph")
+                regions.append(Region(region.path, a, b, "paragraph", label))
+        return Plan("answer", tuple(regions), "8")
+    action, sentence = _action(request.message, False)
+    if action == "rewrite" and not sentence:
+        action = route.action
+    spans: list[tuple[str, int, int, RegionKind, Heading | None, str | None]] = []
+    for region in route.targets:
+        heading = _heading_at(doc, region) if region.kind == "section" else None
+        if heading is not None:
+            start, end = _section_body(doc, heading)
+            spans.append((heading.path, start, end, "section", heading, None))
+        else:
+            spans.append((region.path, region.start_line, region.end_line, "paragraph", None, None))
+    title = parse_new_title(request.message) if action == "rename" else None
+    plan = _plan(doc, action, sentence, _Found("8", tuple(spans)), new_title=title)
+    kept: list[Region] = []
+    for region in plan.targets:  # a paragraph inside a chosen section is not a second target
+        if not any(k.path == region.path and _overlap(k, region) for k in kept):
+            kept.append(region)
+    return replace(plan, targets=tuple(kept))
+
+
+_CLARIFY_ROUTE: Final = Plan("clarify", (), "8", question=CLARIFY_QUESTION)
+_ROUTE_ACTIONS: Final[Mapping[str, RouteAction]] = MappingProxyType(
+    {"rewrite": "rewrite", "insert": "insert", "answer": "answer"}
+)
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+_PYTHON_LITERAL = re.compile(r"\b(None|True|False)\b")
+_JSON_LITERALS: Final = {"None": "null", "True": "true", "False": "false"}
+
+
+def _heading_at(doc: _Doc, region: Region) -> Heading | None:
+    return next((h for h in doc.headings(region.path) if h.line == region.start_line), None)
+
+
+def _overlap(a: Region, b: Region) -> bool:
+    """True when two Regions of one file share a line, or an insertion point lies in the other."""
+    return max(a.start_line, b.start_line) <= min(
+        max(a.end_line, a.start_line), max(b.end_line, b.start_line)
+    )
+
+
+def _route_json(reply: str) -> dict[str, Any] | None:
+    """The first JSON object in the reply that has an "action" key, repaired a little."""
+    decoder = json.JSONDecoder()
+    for start in (m.start() for m in re.finditer(r"\{", reply)):
+        for text in _repairs(reply[start:]):
+            try:
+                value, _ = decoder.raw_decode(text)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and "action" in value:
+                return cast(dict[str, Any], value)
+            break
+    return None
+
+
+def _repairs(text: str) -> Iterator[str]:
+    """The text as written, then with small mistakes mended, then with its brackets closed."""
+    yield text
+    fixed = text.split("```", 1)[0]  # a fence after the object ends it
+    fixed = _TRAILING_COMMA.sub(r"\1", fixed)
+    fixed = _PYTHON_LITERAL.sub(lambda m: _JSON_LITERALS[m[1]], fixed)
+    if '"' not in fixed:
+        fixed = fixed.replace("'", '"')
+    yield fixed
+    yield fixed.rstrip() + _closers(fixed)
+
+
+def _closers(text: str) -> str:
+    """The brackets that close what `text` leaves open, outside strings."""
+    stack: list[str] = []
+    in_string = escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]" and stack:
+            stack.pop()
+    return ('"' if in_string else "") + "".join(reversed(stack))
+
+
+def _indexes(value: object) -> list[int] | None:
+    """Candidate indexes: an integer, or a list of integers (digit strings count); else None."""
+    items = cast(list[object], value) if isinstance(value, list) else [value]
+    found: list[int] = []
+    for item in items:
+        if isinstance(item, bool):
+            return None
+        if isinstance(item, int):
+            found.append(item)
+        elif isinstance(item, str) and item.strip().isascii() and item.strip().isdigit():
+            found.append(int(item.strip()))
+        else:
+            return None
+    return found
