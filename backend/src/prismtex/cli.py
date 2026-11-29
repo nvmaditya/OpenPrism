@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Any
+from typing import Any, Final
 
 import uvicorn
 
 from prismtex import __version__
 from prismtex.settings import Settings, is_loopback_host
+
+# At shutdown, uvicorn waits this long for open responses before it cancels them.
+# An agent event stream stays open until its Turn ends, so without a limit a
+# stop would wait for the Turn; once the streams are cancelled, the app's
+# shutdown cancels the running Turns and waits for their finalization.
+SHUTDOWN_GRACE_S: Final = 5
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -57,6 +63,7 @@ def serve(*, host: str | None = None, port: int | None = None) -> int:
         workers=1,
         proxy_headers=False,
         server_header=False,
+        timeout_graceful_shutdown=SHUTDOWN_GRACE_S,
     )
     return 0
 

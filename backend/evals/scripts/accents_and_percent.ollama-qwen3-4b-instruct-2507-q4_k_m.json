@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\nThe naïve baseline of Schr\\\"odinger and Gödel achieved an accuracy of 71\\% on the café dataset, whereas our method achieved 78\\% under the same budget.\nThe improvement was consistent across both splits (see Section~\\ref{sec:setup}).\nREPLACEMENT>>>\nRewrote the paragraph in a formal tone."
+    }
+  ]
+}

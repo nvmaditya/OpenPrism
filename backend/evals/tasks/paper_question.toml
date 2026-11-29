@@ -1,0 +1,14 @@
+# A question about the paper: answered from the document, nothing changes.
+id = "paper_question"
+fixture = "gnn_paper"
+needs_tex = false
+tags = ["probe", "starter", "question"]
+
+[[turns]]
+message = "What sections does my paper have, and which one is weakest?"
+
+[checks]
+required = ["Introduction", "Method", "Conclusion"]
+forbidden = ["Related Work", "Experiments"]
+protected = [{ path = "main.tex" }]
+question = true

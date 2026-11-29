@@ -28,8 +28,8 @@ Run these before you open a pull request. CI runs the same lanes, and the `ci-ok
 Backend, from `backend/`:
 
 ```bash
-ruff check src tests
-ruff format --check src tests
+ruff check src tests evals
+ruff format --check src tests evals
 pyright
 pytest -m "not tex"     # fast lane: no TeX needed
 pytest -m tex           # compile lane: needs latexmk, and fails (never skips) without it
@@ -40,10 +40,14 @@ Frontend, from `frontend/`:
 ```bash
 npm run lint
 npm run typecheck
+npm test              # unit tests (Vitest)
 npm run build
+npm run test:e2e      # browser tests (Playwright): run `npx playwright install chromium` once first
 ```
 
-Tests build their own settings over a temporary data directory, so they never read your `.env` or touch `./data`. A test that needs a real TeX installation carries the `tex` marker.
+The browser tests start the backend and the UI themselves, against a temporary data directory and a scripted fake model, so they need no model and no network.
+
+Tests build their own settings over a temporary data directory, so they never read your `.env` or touch `./data`. The eval tests (`tests/evals/`) replay cassettes of model replies, scripted or recorded, through the real agent; when a change to a prompt is intended, record the scripted cassettes again with `python -m evals.run --lane scripted --model <ref> --record --out evals/cassettes/scripted` from `backend/`. A test that needs a real TeX installation carries the `tex` marker.
 
 ## Rules the code keeps
 

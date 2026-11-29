@@ -11,6 +11,8 @@ type Props = {
   onSave: () => void;
   reveal: LineReveal | null;
   readOnly?: boolean;
+  /** The selection as UTF-16 offsets into `text`; start equals end for a caret. */
+  onSelectionChange?: (start: number, end: number) => void;
 };
 
 function offsetOfLine(text: string, line: number): number {
@@ -92,7 +94,14 @@ function revealLine(textarea: HTMLTextAreaElement, line: number): void {
 }
 
 /** Plain textarea editor; CodeMirror replaces it in Phase 2. */
-export function SourceEditor({ text, onChange, onSave, reveal, readOnly = false }: Props) {
+export function SourceEditor({
+  text,
+  onChange,
+  onSave,
+  reveal,
+  readOnly = false,
+  onSelectionChange,
+}: Props) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -111,6 +120,9 @@ export function SourceEditor({ text, onChange, onSave, reveal, readOnly = false 
       readOnly={readOnly}
       spellCheck={false}
       onChange={(event) => onChange(event.target.value)}
+      onSelect={(event) =>
+        onSelectionChange?.(event.currentTarget.selectionStart, event.currentTarget.selectionEnd)
+      }
       onKeyDown={(event) => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
           event.preventDefault();

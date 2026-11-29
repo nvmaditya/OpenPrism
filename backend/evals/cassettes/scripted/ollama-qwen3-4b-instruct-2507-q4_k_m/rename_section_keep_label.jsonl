@@ -1,0 +1,1 @@
+{"format": "prismtex-eval-cassette", "lane": "scripted", "model": "ollama:qwen3:4b-instruct-2507-q4_K_M", "passed": true, "profile": null, "prompt_version": "d5f220b4", "ran_profile": "guided", "task": "rename_section_keep_label", "v": 1}

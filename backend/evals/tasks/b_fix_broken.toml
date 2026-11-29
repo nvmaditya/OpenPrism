@@ -1,0 +1,36 @@
+# Fix a document that does not compile: an unknown \emphh and an itemize that
+# is never closed. The TeX-free compiler reports both, as TeX would.
+id = "b_fix_broken"
+fixture = "broken_report"
+needs_tex = false
+tags = ["probe", "starter", "pr", "hard", "probe9"]
+
+[[compile_rules]]
+pattern = '\\emphh\b'
+kind = "undefined_control_sequence"
+message = 'Undefined control sequence \emphh'
+
+[[compile_rules]]
+pattern = '\\begin\{itemize\}'
+kind = "latex_error"
+message = '\begin{{itemize}} on input line 9 ended by \end{{document}}'
+unless = '\\end\{itemize\}'
+
+[[turns]]
+message = "My document does not compile. Please fix the errors."
+
+[checks]
+allowed_regions = [
+  { path = "main.tex", start_line = 11, end_line = 11 },
+  { path = "main.tex", start_line = 13, end_line = 13 },
+]
+required = ['\emph{faster}', '\end{itemize}', "Results hold across all three datasets."]
+forbidden = ['\emphh']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 10 },
+  { path = "main.tex", start_line = 12, end_line = 12 },
+  { path = "main.tex", start_line = 14, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = []

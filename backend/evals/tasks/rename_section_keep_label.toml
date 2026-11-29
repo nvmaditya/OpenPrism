@@ -1,0 +1,22 @@
+# Rename a section and keep its \label, so \ref{sec:intro} still resolves.
+id = "rename_section_keep_label"
+fixture = "paper"
+needs_tex = false
+tags = ["starter"]
+
+[[turns]]
+message = "Rename the Introduction section to Background."
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 7, end_line = 7 }]
+required = ['\section{Background}\label{sec:intro}', '\ref{sec:intro}']
+forbidden = ['\section{Introduction}']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 6 },
+  { path = "main.tex", start_line = 8, end_line = 17 },
+  { path = "sections/method.tex" },
+  { path = "refs.bib" },
+]
+question = false
+compiles = true
+allow_notes = ["heading_renamed"]

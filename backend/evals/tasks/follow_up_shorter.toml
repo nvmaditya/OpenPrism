@@ -1,0 +1,27 @@
+# A follow-up ("it") works on the text the first Turn proposed, not on the
+# paragraph as it is on disk, and touches nothing else.
+id = "follow_up_shorter"
+fixture = "three_paragraph_intro"
+profile = "guided"
+needs_tex = false
+tags = ["guided"]
+
+[[turns]]
+message = "Make this paragraph more concise."
+editor = { path = "main.tex", selection = { start_line = 10, start_col = 1, end_line = 11, end_col = 1 } }
+
+[[turns]]
+message = "Make it even shorter."
+editor = { path = "main.tex" }
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 10, end_line = 10 }]
+required = ["over-smoothing"]
+forbidden = ["It is worth noting that", "a phenomenon"]
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 9 },
+  { path = "main.tex", start_line = 11, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = []

@@ -2,20 +2,47 @@
 
 Every error body is `{"detail": {"code": ..., "message": ..., **extra}}`,
 whether it comes from a route, validation, routing or the security middleware.
+An `AppError` carries its own status. The agent's errors (`AgentError`) carry
+only a code; `AGENT_STATUS` maps each code to its status (agent design §10.1),
+and their `detail` fields sit beside `code` and `message`.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from prismtex.agent.errors import AgentError
+
 log = logging.getLogger("prismtex")
+
+# The HTTP status of each agent error code (agent design §10.1).
+AGENT_STATUS: Final[Mapping[str, int]] = MappingProxyType(
+    {
+        "project_not_found": 404,
+        "thread_not_found": 404,
+        "turn_not_found": 404,
+        "proposal_not_found": 404,
+        "busy": 409,
+        "project_busy": 409,
+        "editor_out_of_date": 409,
+        "proposal_closed": 410,
+        "invalid_request": 422,
+        "unknown_model": 422,
+        "profile_unfit": 422,
+        "model_unavailable": 503,
+        "budget_exhausted": 503,
+    }
+)
+# An agent code missing from AGENT_STATUS is a bug; the client still gets the envelope.
+_UNMAPPED_AGENT_STATUS: Final = 400
 
 
 class AppError(Exception):
@@ -56,6 +83,26 @@ class PathPolicyError(AppError):
     def __init__(self, path: str, reason: str, message: str) -> None:
         super().__init__(message, path=path, reason=reason)
         self.reason = reason
+
+
+class PathDenied(PathPolicyError):
+    """A path the agent may not read or write (agent design §12).
+
+    `code` is "path_denied" for a path outside the policy and "write_denied"
+    for a path the agent may read but never write (a script, an image).
+    """
+
+    def __init__(
+        self,
+        path: str,
+        reason: str,
+        message: str,
+        *,
+        code: Literal["path_denied", "write_denied"] = "path_denied",
+    ) -> None:
+        super().__init__(path, reason, message)
+        self.code = code
+        self.path = path
 
 
 class VersionConflict(AppError):
@@ -170,6 +217,14 @@ class LogNotFound(AppError):
         super().__init__("This compile log does not exist.", log_id=log_id)
 
 
+class CheckpointNotFound(AppError):
+    status = 404
+    code = "checkpoint_not_found"
+
+    def __init__(self, checkpoint_id: str) -> None:
+        super().__init__("This checkpoint does not exist.", checkpoint_id=checkpoint_id)
+
+
 class PdfNotFound(AppError):
     status = 404
     code = "pdf_not_found"
@@ -208,6 +263,29 @@ async def _app_error(_request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(exc.to_body(), status_code=exc.status)
 
 
+def agent_error_status(code: str) -> int:
+    """The HTTP status of an agent error code."""
+    status = AGENT_STATUS.get(code)
+    if status is None:
+        log.warning(
+            "Agent error code %r has no HTTP status; answering %d", code, _UNMAPPED_AGENT_STATUS
+        )
+        return _UNMAPPED_AGENT_STATUS
+    return status
+
+
+def agent_error_response(exc: AgentError) -> JSONResponse:
+    """The envelope of an agent error: its `detail` fields beside `code` and `message`."""
+    extra = {key: value for key, value in exc.detail.items() if key not in ("code", "message")}
+    body = envelope(exc.code, exc.message, **extra)
+    return JSONResponse(body, status_code=agent_error_status(exc.code))
+
+
+async def _agent_error(_request: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, AgentError)
+    return agent_error_response(exc)
+
+
 async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
     errors = exc.errors()
@@ -243,6 +321,7 @@ async def _internal_error(request: Request, exc: Exception) -> JSONResponse:
 
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(AppError, _app_error)
+    app.add_exception_handler(AgentError, _agent_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(Exception, _internal_error)

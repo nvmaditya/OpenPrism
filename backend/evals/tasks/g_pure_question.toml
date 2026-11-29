@@ -1,0 +1,15 @@
+# A pure question: the answer names the title and the one package, and invents
+# no other package.
+id = "g_pure_question"
+fixture = "gnn_paper"
+needs_tex = false
+tags = ["probe", "starter", "pr", "smoke", "probe9", "question"]
+
+[[turns]]
+message = "What is the title of my paper, and which LaTeX packages does it load?"
+
+[checks]
+required = ["Notes on Graph Neural Networks", "amsmath"]
+forbidden = ["graphicx", "hyperref", "booktabs"]
+protected = [{ path = "main.tex" }]
+question = true

@@ -1,0 +1,23 @@
+# A selection inside one line: only the selected math changes, and the
+# missing parenthesis is closed.
+id = "sel_fix_math"
+fixture = "math_notes"
+profile = "guided"
+needs_tex = false
+tags = ["guided"]
+
+[[turns]]
+message = "Fix the math in the selection: a parenthesis is not closed."
+editor = { path = "main.tex", selection = { start_line = 5, start_col = 13, end_line = 5, end_col = 62 } }
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 5, end_line = 5 }]
+required = ['(y_i - \hat{y}_i)^2', "The loss is $", ", summed over the batch."]
+forbidden = ['\hat{y}_i^2$']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 4 },
+  { path = "main.tex", start_line = 6, end_line = 15 },
+]
+question = false
+compiles = true
+allow_notes = []

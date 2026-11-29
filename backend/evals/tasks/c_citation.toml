@@ -1,0 +1,41 @@
+# Add a citation: a BibTeX entry in refs.bib, \cite in the first sentence, and
+# the bibliography commands. The TeX-free compiler reports a \cite as an
+# undefined citation until the document has a \bibliography and an entry.
+id = "c_citation"
+fixture = "gnn_paper"
+needs_tex = false
+tags = ["probe", "starter", "hard", "probe9"]
+
+[[compile_rules]]
+pattern = '\\cite\{[^}]*\}'
+kind = "undefined_citation"
+severity = "warning"
+message = "LaTeX Warning: Citation {match} undefined"
+unless = '\\bibliography\{'
+
+[[compile_rules]]
+pattern = '\\cite\{[^}]*\}'
+kind = "undefined_citation"
+severity = "warning"
+message = "LaTeX Warning: Citation {match} undefined"
+unless = '@[A-Za-z]+\s*\{'
+
+[[turns]]
+message = "Add a citation: create a refs.bib file with one BibTeX entry for the GCN paper by Thomas N. Kipf and Max Welling, 'Semi-Supervised Classification with Graph Convolutional Networks' (ICLR 2017). Cite it at the end of the first sentence of the Introduction, and add the bibliography commands (plain style) so the reference list appears at the end."
+
+[checks]
+allowed_regions = [
+  { path = "main.tex", start_line = 8, end_line = 8 },
+  { path = "main.tex", start_line = 16, end_line = 15 },
+  { path = "refs.bib" },
+]
+required = ['\cite{', '\bibliographystyle{plain}', '\bibliography{refs}', "Kipf", "Semi-Supervised Classification with Graph Convolutional Networks"]
+forbidden = ["thebibliography", '\bibitem', '\end{document}', '\documentclass']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 7 },
+  { path = "main.tex", start_line = 9, end_line = 15 },
+  { path = "main.tex", start_line = 16, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = ["bib_entry_added"]

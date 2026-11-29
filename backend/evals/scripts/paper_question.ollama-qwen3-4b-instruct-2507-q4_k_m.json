@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "Your paper has three sections: Introduction, Method and Conclusion. The Method section is the weakest: it is a single sentence with a TODO where the update equation should be. The Conclusion is also very short."
+    }
+  ]
+}

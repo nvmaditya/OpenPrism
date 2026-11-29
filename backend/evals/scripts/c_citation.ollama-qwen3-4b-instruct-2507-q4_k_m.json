@@ -1,0 +1,10 @@
+{
+  "steps": [
+    {
+      "say": "<<<BIBTEX\n@inproceedings{kipf2017,\n  author = {Kipf, Thomas N. and Welling, Max},\n  title = {Semi-Supervised Classification with Graph Convolutional Networks},\n  booktitle = {ICLR},\n  year = {2017}\n}\nBIBTEX>>>"
+    },
+    {
+      "say": "<<<REPLACEMENT\nGraph neural networks (GNNs) learn representations of nodes by aggregating information from neighbours~\\cite{kipf2017}.\nThey have become a standard tool for molecules, social networks and recommendation.\nREPLACEMENT>>>\nCited the GCN paper at the end of the first sentence."
+    }
+  ]
+}

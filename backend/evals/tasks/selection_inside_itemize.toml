@@ -1,0 +1,25 @@
+# A selection of one item inside an itemize: the item is rewritten and the
+# list around it stays intact.
+id = "selection_inside_itemize"
+fixture = "resume_modular"
+profile = "guided"
+needs_tex = false
+tags = ["guided"]
+
+[[turns]]
+message = "Rewrite this item to say that I led a team of four engineers there."
+editor = { path = "sections/experience.tex", selection = { start_line = 3, start_col = 1, end_line = 4, end_col = 1 } }
+
+[checks]
+allowed_regions = [{ path = "sections/experience.tex", start_line = 3, end_line = 3 }]
+required = ['\item', "team of four", "Example Lab", '\begin{itemize}', '\end{itemize}']
+forbidden = ['\documentclass', '\begin{document}', '\end{document}']
+protected = [
+  { path = "sections/experience.tex", start_line = 1, end_line = 2 },
+  { path = "sections/experience.tex", start_line = 4, end_line = 4 },
+  { path = "main.tex" },
+  { path = "sections/skills.tex" },
+]
+question = false
+compiles = true
+allow_notes = []

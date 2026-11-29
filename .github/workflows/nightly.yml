@@ -1,0 +1,83 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  # Every cassette of every Eval task, replayed through the real agent (no TeX,
+  # no network, no model). A recorded cassette whose prompt version is stale is
+  # skipped with that reason; more than 30% stale recorded cassettes fail the job.
+  evals-replay-full:
+    name: evals-replay-full
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install the backend
+        run: python -m pip install -e "backend[dev]"
+      - name: Replay every cassette
+        working-directory: backend
+        run: pytest tests/evals -m "not tex" -q
+
+  # The Eval tasks that compile with real TeX, in the TeX Live container.
+  evals-tex:
+    name: evals-tex (TeX Live)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: texlive/texlive:latest-small
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Python
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 python3-venv python3-pip
+          python3 --version
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install the LaTeX packages the templates and tests need
+        # mirror.ctan.org sends each attempt to a random mirror, and a mirror
+        # that is down fails tlmgr outright, so a failed attempt is retried.
+        run: |
+          for attempt in 1 2 3; do
+            if tlmgr update --self && tlmgr install latexmk latex-bin luatex biber biblatex logreq amsmath amsfonts graphics booktabs hyperref geometry titlesec tools l3kernel iftex; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "tlmgr failed (attempt $attempt); retrying with another mirror"
+            sleep 15
+          done
+          latexmk -v
+      - name: Install the backend
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -e "backend[dev]"
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Replay the TeX Eval tasks
+        working-directory: backend
+        run: pytest tests/evals -m tex -q -o verbosity_assertions=2

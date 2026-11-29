@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\n\\begin{table}[t]\n\\centering\n\\begin{tabular}{lc}\n\\toprule\nModel & Accuracy on Cora (\\%) \\\\\n\\midrule\nGCN & 81.5 \\\\\nGAT & 83.0 \\\\\nGraphSAGE & 82.2 \\\\\n\\bottomrule\n\\end{tabular}\n\\caption{Accuracy of GCN, GAT and GraphSAGE on Cora (placeholder numbers).}\n\\label{tab:cora}\n\\end{table}\nREPLACEMENT>>>\nAdded a booktabs table comparing the three models on Cora."
+    }
+  ]
+}

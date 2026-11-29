@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\n\\begin{equation}\n\\theta_{t+1} = \\theta_t - \\eta \\left( \\nabla_\\theta \\mathcal{L}(\\theta_t) + \\lambda \\theta_t \\right)\n\\label{eq:update}\n\\end{equation}\nREPLACEMENT>>>\nAdded the weight decay term \\lambda \\theta_t to the gradient."
+    }
+  ]
+}

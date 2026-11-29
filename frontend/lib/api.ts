@@ -155,14 +155,15 @@ async function errorDetail(res: Response): Promise<ErrorDetail> {
   return { code: "http_error", message: `The request failed (HTTP ${res.status}).` };
 }
 
-type RequestOptions = {
+export type RequestOptions = {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   json?: unknown;
   form?: FormData;
   headers?: Record<string, string>;
 };
 
-async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+/** One call to the API: JSON in and out, every failure an ApiError. */
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { ...options.headers };
   let body: BodyInit | undefined;
   if (options.json !== undefined) {
@@ -187,7 +188,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   return (await res.json()) as T;
 }
 
-function projectUrl(projectId: string, suffix = ""): string {
+export function projectUrl(projectId: string, suffix = ""): string {
   return `/api/projects/${encodeURIComponent(projectId)}${suffix}`;
 }
 

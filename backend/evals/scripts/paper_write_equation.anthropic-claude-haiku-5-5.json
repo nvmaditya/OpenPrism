@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "tools": [
+        {
+          "name": "view",
+          "args": "{\"path\": \"main.tex\", \"start_line\": 11, \"end_line\": 13}"
+        }
+      ],
+      "say": "I will look at the Method section."
+    },
+    {
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"We use a message passing layer. TODO: write the update equation.\", \"new_str\": \"We use a message passing layer. Each layer updates the representation of node $v$ from the representations of its neighbours $\\\\mathcal{N}(v)$:\\n\\\\begin{equation}\\nh_v^{(l+1)} = \\\\sigma\\\\Big(W^{(l)} h_v^{(l)} + \\\\sum_{u \\\\in \\\\mathcal{N}(v)} \\\\frac{1}{|\\\\mathcal{N}(v)|} U^{(l)} h_u^{(l)}\\\\Big)\\n\\\\end{equation}\\nwhere $W^{(l)}$ and $U^{(l)}$ are learned weight matrices and $\\\\sigma$ is a non-linear activation.\"}"
+        }
+      ]
+    },
+    {
+      "say": "Replaced the TODO in the Method section with a numbered message passing update equation and one sentence explaining its terms."
+    }
+  ]
+}

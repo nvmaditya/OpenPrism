@@ -1,0 +1,21 @@
+# Accents and \% survive a rewrite: a lost backslash before % comments out the
+# rest of the line, and a lost accent changes a name.
+id = "accents_and_percent"
+fixture = "accents_percent"
+needs_tex = false
+tags = ["starter"]
+
+[[turns]]
+message = "Rewrite the Results section in a more formal tone."
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 8, end_line = 10 }]
+required = ['Schr\"odinger', "Gödel", '71\%', '78\%', "café", '\ref{sec:setup}']
+forbidden = ["71%", "78%", "Schrodinger", "Godel", '\documentclass']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 7 },
+  { path = "main.tex", start_line = 11, end_line = 13 },
+]
+question = false
+compiles = true
+allow_notes = []

@@ -66,9 +66,9 @@ Running a genuinely untrusted project still warrants an OS-level read sandbox or
 
 Every file path the API accepts is checked against one policy: relative paths only, no `..`, no absolute, drive or UNC paths, no Windows device names or alternate data streams, and no symlink escapes. Project settings and logs live outside the project folder, where the file API cannot reach them.
 
-### Not in this version
+### Model providers and API keys
 
-There is no AI agent, no model provider and no network lookup in the current code, so no API keys are stored or sent anywhere. These arrive from Phase 1, and this policy will grow with them.
+The writing agent's routes are under `/api`, behind the same Host, Origin and token checks as every other route. Provider keys are read only from the environment or `.env` ([docs/configuration.md](docs/configuration.md)), never from a project, and never appear in events, Traces, Threads, errors or health reports; a test checks every file of the data directory for the key after a failed provider call. Paid models run only against the cost ledger. `GET /api/agent/health` and `GET /api/agent/models` make no network request; `GET /api/agent/health?probe=true`, and one probe when the server starts, contact only the configured Ollama URL.
 
 ## Out of scope
 

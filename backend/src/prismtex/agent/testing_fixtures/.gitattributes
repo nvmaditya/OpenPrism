@@ -1,0 +1,2 @@
+# The CRLF fixture keeps CRLF on checkout; the others are LF like the rest of the repo.
+blank_crlf/** text eol=crlf

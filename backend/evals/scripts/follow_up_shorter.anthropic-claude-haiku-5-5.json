@@ -1,0 +1,10 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\nThe performance of graph neural networks is often sensitive to their depth: as more layers are stacked, node representations become increasingly similar, a phenomenon known as over-smoothing.\nREPLACEMENT>>>\nCut the paragraph to one sentence."
+    },
+    {
+      "say": "<<<REPLACEMENT\nDeeper graph neural networks often suffer from over-smoothing.\nREPLACEMENT>>>\nShortened the sentence further."
+    }
+  ]
+}

@@ -1,4 +1,8 @@
-"""Project files: list, tree, read, write with ETag/If-Match, upload, rename, delete."""
+"""Project files: list, tree, read, write with ETag/If-Match, upload, rename, delete.
+
+A successful write (PUT) touches the SaveScheduler, so a `save` Checkpoint
+follows once the project has had no other save for a while.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, File, Form, Header, Response, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
-from prismtex.api.deps import SettingsDep, StoreDep
+from prismtex.api.deps import SavesDep, SettingsDep, StoreDep
 from prismtex.errors import InvalidRequest, PayloadTooLarge
 from prismtex.workspace import Eol, check_relative_path, decode_text
 
@@ -172,10 +176,13 @@ def write_file(
     file_path: str,
     body: WriteBody,
     store: StoreDep,
+    saves: SavesDep,
     response: Response,
     if_match: Annotated[str | None, Header()] = None,
 ) -> Written:
     written = store.write(project_id, file_path, body.content, _parse_if_match(if_match))
+    # Runs in the thread pool; touch hands the timer to the event loop and never raises.
+    saves.touch(project_id)
     response.headers["ETag"] = _etag(written.version)
     return Written(path=check_relative_path(file_path), version=written.version, eol=written.eol)
 

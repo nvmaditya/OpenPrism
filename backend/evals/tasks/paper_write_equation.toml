@@ -1,0 +1,22 @@
+# A numbered display equation in place of the TODO, compiled with real TeX. A
+# known failure is an equation with no left-hand side; "=" is not in the
+# fixture, so requiring it catches an equation with no relation.
+id = "paper_write_equation"
+fixture = "gnn_paper"
+needs_tex = true
+tags = ["probe", "starter", "hard", "probe9"]
+
+[[turns]]
+message = "In the Method section, replace the TODO with the standard message passing update equation for a GNN layer as a numbered equation, and one sentence explaining it."
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 12, end_line = 13 }]
+required = ['\begin{equation}', '\end{equation}', "=", "We use a message passing layer."]
+forbidden = ["TODO", '\begin{equation*}', '\nonumber', '\[', '\documentclass', '\begin{document}']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 11 },
+  { path = "main.tex", start_line = 14, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = []

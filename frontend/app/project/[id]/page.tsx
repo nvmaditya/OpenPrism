@@ -1,8 +1,18 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { ArrowLeft, FileCodeCorner, FileText, Info, Play, Save, ScrollText, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ArrowLeft,
+  Bot,
+  FileCodeCorner,
+  FileText,
+  Info,
+  Play,
+  Save,
+  ScrollText,
+  X,
+} from "lucide-react";
 import {
   ApiError,
   compileProject,
@@ -17,8 +27,11 @@ import {
   type OutlineItem,
   type ProjectInfo,
 } from "@/lib/api";
+import { editorBody, type EditorBody, type ResolveResult } from "@/lib/agentApi";
+import type { ResolvedFile } from "@/lib/agentEvents";
 import { filePaths, isTexFile } from "@/lib/tree";
 import { useFileBuffer } from "@/lib/useFileBuffer";
+import { AgentPanel } from "@/components/AgentPanel";
 import { CompilePanel } from "@/components/CompilePanel";
 import { CompileStatusChip } from "@/components/CompileStatusChip";
 import { ConflictBar } from "@/components/ConflictBar";
@@ -28,7 +41,7 @@ import { OutlinePanel } from "@/components/OutlinePanel";
 import { ProjectSettings } from "@/components/ProjectSettings";
 import { SourceEditor, type LineReveal } from "@/components/SourceEditor";
 
-type Tab = "compiled" | "logs" | "info";
+type Tab = "agent" | "compiled" | "logs" | "info";
 
 function TabButton({
   active,
@@ -60,7 +73,16 @@ export default function ProjectPage() {
 
 function ProjectIde({ projectId }: { projectId: string }) {
   const buffer = useFileBuffer(projectId);
-  const { open, save: saveBuffer, renamed, deleted } = buffer;
+  const {
+    open,
+    save: saveBuffer,
+    renamed,
+    deleted,
+    current,
+    replaceClean,
+    changedOnDisk,
+    reloadFromDisk,
+  } = buffer;
 
   const [project, setProject] = useState<ProjectInfo | null>(null);
   const [missing, setMissing] = useState(false);
@@ -69,9 +91,12 @@ function ProjectIde({ projectId }: { projectId: string }) {
   const [logs, setLogs] = useState<CompileLogMeta[]>([]);
   const [compiling, setCompiling] = useState(false);
   const [result, setResult] = useState<CompileResult | null>(null);
-  const [tab, setTab] = useState<Tab>("compiled");
+  const [tab, setTab] = useState<Tab>("agent");
   const [reveal, setReveal] = useState<LineReveal | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The editor's last selection as UTF-16 offsets, sent with an agent request.
+  const selection = useRef<{ start: number; end: number } | null>(null);
+  const openPath = buffer.file?.path ?? null;
 
   const report = useCallback((err: unknown) => setError(errorMessage(err)), []);
 
@@ -159,6 +184,10 @@ function ProjectIde({ projectId }: { projectId: string }) {
     if (project) document.title = `${project.name} · PrismTeX`;
   }, [project]);
 
+  useEffect(() => {
+    selection.current = null;
+  }, [openPath]);
+
   const save = useCallback(async () => {
     try {
       const outcome = await saveBuffer();
@@ -169,6 +198,84 @@ function ProjectIde({ projectId }: { projectId: string }) {
       return "failed" as const;
     }
   }, [saveBuffer, refreshFiles, report]);
+
+  // -- the agent panel's view of the editor (agent design §6.7) --
+
+  const agentEditor = useCallback((): EditorBody | null => {
+    const file = current();
+    if (!file || file.binary) return null;
+    const dirty = file.text !== file.savedText;
+    return editorBody({ ...file, dirty }, selection.current);
+  }, [current]);
+
+  const isDirty = useCallback(
+    (path: string) => {
+      const file = current();
+      return file !== null && !file.binary && file.path === path && file.text !== file.savedText;
+    },
+    [current],
+  );
+
+  /** Saves before an accept; a refused save stops the accept and leaves the conflict bar up. */
+  const saveBeforeAccept = useCallback(
+    async (path: string): Promise<string> => {
+      const outcome = await saveBuffer();
+      if (outcome === "conflict") {
+        throw new Error(
+          `“${path}” changed on disk, so your edits were not saved and nothing was accepted. ` +
+            "Reload or overwrite it, then accept again.",
+        );
+      }
+      const file = current();
+      if (!file || file.path !== path) {
+        throw new Error(`“${path}” is no longer open, so nothing was accepted.`);
+      }
+      if (outcome === "unchanged" && file.text !== file.savedText) {
+        throw new Error(`“${path}” is still being saved. Accept again in a moment.`);
+      }
+      if (outcome === "saved") void refreshFiles();
+      return file.version;
+    },
+    [saveBuffer, current, refreshFiles],
+  );
+
+  /** After an accept: clean buffers show the new text; a dirty one keeps the user's text. */
+  const applyResolved = useCallback(
+    (result: ResolveResult) => {
+      for (const written of result.files) {
+        const file = current();
+        if (!file || file.path !== written.path) continue;
+        const dirty = file.text !== file.savedText;
+        if (written.version === null || written.text === null) {
+          if (dirty) changedOnDisk(written.path, null);
+          else deleted([written.path]);
+        } else if (!replaceClean(written.path, written.text, written.version)) {
+          changedOnDisk(written.path, written.version);
+        }
+      }
+      if (result.files.length) void refreshAll();
+    },
+    [current, changedOnDisk, deleted, replaceClean, refreshAll],
+  );
+
+  const applyAutoApplied = useCallback(
+    (files: ResolvedFile[]) => {
+      const file = current();
+      const written = file ? files.find((f) => f.path === file.path) : undefined;
+      if (file && written) {
+        if (file.text !== file.savedText) changedOnDisk(file.path, written.version);
+        else if (written.version === null) deleted([file.path]);
+        else reloadFromDisk().catch(report);
+      }
+      if (files.length) void refreshAll();
+    },
+    [current, changedOnDisk, deleted, reloadFromDisk, refreshAll, report],
+  );
+
+  const openLocation = useCallback(
+    (path: string, line: number) => void openAt(path, line),
+    [openAt],
+  );
 
   async function compile() {
     if (compiling) return;
@@ -323,6 +430,9 @@ function ProjectIde({ projectId }: { projectId: string }) {
               onChange={buffer.edit}
               onSave={() => void save()}
               reveal={reveal}
+              onSelectionChange={(start, end) => {
+                selection.current = { start, end };
+              }}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-zinc-500">
@@ -333,13 +443,14 @@ function ProjectIde({ projectId }: { projectId: string }) {
                   : "Open a file from the tree."}
             </div>
           )}
-          <p className="border-t border-zinc-800 px-3 py-1.5 text-xs text-zinc-600">
-            The writing agent is being rebuilt and returns in v0.1.0.
-          </p>
         </section>
 
         <aside className="flex w-[420px] shrink-0 flex-col border-l border-zinc-800 bg-zinc-900/20">
           <div className="flex border-b border-zinc-800 text-xs">
+            <TabButton active={tab === "agent"} onClick={() => setTab("agent")}>
+              <Bot className="h-3.5 w-3.5" aria-hidden />
+              Agent
+            </TabButton>
             <TabButton active={tab === "compiled"} onClick={() => setTab("compiled")}>
               <FileText className="h-3.5 w-3.5" aria-hidden />
               Compiled
@@ -353,7 +464,20 @@ function ProjectIde({ projectId }: { projectId: string }) {
               Project Info
             </TabButton>
           </div>
-          <div className="min-h-0 flex-1 overflow-auto">
+          {/* Kept mounted while hidden, so a running Turn keeps streaming and the draft survives. */}
+          <div className={tab === "agent" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            <AgentPanel
+              projectId={projectId}
+              editor={agentEditor}
+              reloadEditor={reloadFromDisk}
+              dirty={isDirty}
+              save={saveBeforeAccept}
+              onResolved={applyResolved}
+              onAutoApplied={applyAutoApplied}
+              onOpenLocation={openLocation}
+            />
+          </div>
+          <div className={tab === "agent" ? "hidden" : "min-h-0 flex-1 overflow-auto"}>
             {tab === "compiled" && (
               <CompilePanel
                 result={result}

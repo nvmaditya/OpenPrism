@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\nThe loss is $\\mathcal{L} = \\sum_{i=1}^{n} (y_i - \\hat{y}_i)^2$, summed over the batch.\nREPLACEMENT>>>\nClosed the parenthesis before the square."
+    }
+  ]
+}

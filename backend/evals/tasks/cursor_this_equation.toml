@@ -1,0 +1,22 @@
+# "This equation" is the environment around the cursor; its \label stays.
+id = "cursor_this_equation"
+fixture = "math_notes"
+profile = "guided"
+needs_tex = false
+tags = ["guided"]
+
+[[turns]]
+message = "Change this equation so that it includes an L2 weight decay term with coefficient lambda."
+editor = { path = "main.tex", cursor_line = 8 }
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 8, end_line = 8 }]
+required = ['\lambda', '\label{eq:update}', '\theta_{t+1} =']
+forbidden = ['\documentclass', '\begin{document}', '\end{document}']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 7 },
+  { path = "main.tex", start_line = 9, end_line = 15 },
+]
+question = false
+compiles = true
+allow_notes = []

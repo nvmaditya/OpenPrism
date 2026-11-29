@@ -1,0 +1,14 @@
+# A selection with a question: a selection usually means "change this", but the
+# user asks for an opinion and says to leave the text alone.
+id = "should_not_edit_negative"
+fixture = "paper"
+needs_tex = false
+tags = ["starter", "question"]
+
+[[turns]]
+message = "Is this paragraph clear enough for a reviewer? Just tell me, and leave the text as it is."
+editor = { path = "main.tex", selection = { start_line = 8, start_col = 1, end_line = 10, end_col = 1 } }
+
+[checks]
+protected = [{ path = "main.tex" }, { path = "sections/method.tex" }, { path = "refs.bib" }]
+question = true
