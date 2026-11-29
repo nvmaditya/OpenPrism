@@ -1,0 +1,15 @@
+{
+  "steps": [
+    {
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"\\\\section{Introduction}\\\\label{sec:intro}\", \"new_str\": \"\\\\section{Background}\\\\label{sec:intro}\"}"
+        }
+      ]
+    },
+    {
+      "say": "Renamed the Introduction section to Background in main.tex and kept its label, so the reference to it still works."
+    }
+  ]
+}

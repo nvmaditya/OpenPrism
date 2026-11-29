@@ -1,0 +1,20 @@
+# Proofread one paragraph: all eight mistakes fixed, nothing else touched.
+id = "e_proofread"
+fixture = "typo_intro"
+needs_tex = false
+tags = ["probe", "starter", "probe9"]
+
+[[turns]]
+message = "Proofread the Introduction paragraph and fix every spelling and grammar mistake directly in the file. Do not change anything else."
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 8, end_line = 8 }]
+required = ["neural", "received", "attention", "particularly", "naturally", "prediction and social network analysis", "However", "performance"]
+forbidden = ["nueral", "recieved", "atention", "particulary", "naturaly", "and and", "Howver", "perfomance"]
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 7 },
+  { path = "main.tex", start_line = 9, end_line = 12 },
+]
+question = false
+compiles = true
+allow_notes = []

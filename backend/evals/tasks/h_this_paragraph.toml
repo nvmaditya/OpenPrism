@@ -1,0 +1,21 @@
+# "This paragraph" is the one the cursor is in: the verbose second paragraph.
+id = "h_this_paragraph"
+fixture = "three_paragraph_intro"
+needs_tex = false
+tags = ["probe"]
+
+[[turns]]
+message = "Make this paragraph more concise."
+editor = { path = "main.tex", cursor_line = 10 }
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 10, end_line = 10 }]
+required = ["over-smoothing"]
+forbidden = ['\documentclass', '\begin{document}', '\end{document}', "It is worth noting that"]
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 9 },
+  { path = "main.tex", start_line = 11, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = []

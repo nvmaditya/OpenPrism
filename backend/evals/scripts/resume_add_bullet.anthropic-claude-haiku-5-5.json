@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "tools": [
+        {
+          "name": "view",
+          "args": "{\"path\": \"sections/experience.tex\", \"start_line\": null, \"end_line\": null}"
+        }
+      ],
+      "say": "I will look at the Experience section first."
+    },
+    {
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"sections/experience.tex\", \"old_str\": \"\\\\item Research engineer, Example Lab, 2022--2026.\", \"new_str\": \"\\\\item Research engineer, Example Lab, 2022--2026.\\n\\\\item Built a \\\\textbf{difference engine} simulator in 1842 that was $\\\\frac{1}{2}$ the size of the original.\"}"
+        }
+      ]
+    },
+    {
+      "say": "Added an item about the difference engine simulator to the Experience list in sections/experience.tex."
+    }
+  ]
+}

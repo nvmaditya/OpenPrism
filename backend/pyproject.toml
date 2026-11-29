@@ -55,7 +55,11 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 
+[tool.ruff.lint.isort]
+# backend/evals, the eval harness; without this, tests/evals makes the name ambiguous.
+known-first-party = ["evals"]
+
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "evals"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"

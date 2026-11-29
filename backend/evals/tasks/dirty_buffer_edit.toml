@@ -1,0 +1,24 @@
+# The editor holds unsaved text: the Turn works on that buffer, the user's new
+# words survive, and accepting saves the buffer first, as the UI does.
+id = "dirty_buffer_edit"
+fixture = "gnn_paper"
+profile = "guided"
+needs_tex = false
+tags = ["guided"]
+
+[[turns]]
+message = "Fix the typos in this paragraph."
+accept = true
+editor = { path = "main.tex", cursor_line = 15, dirty = ["GNNs are useful.", "GNNs are usefull for molecules and social netwroks."] }
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 15, end_line = 15 }]
+required = ["GNNs are useful for molecules and social networks."]
+forbidden = ["usefull", "netwroks"]
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 14 },
+  { path = "main.tex", start_line = 16, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = []

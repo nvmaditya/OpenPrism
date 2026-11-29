@@ -1,0 +1,21 @@
+# One edit in a 305-line file: the target sentence changes and the two
+# near-duplicate decoys (lines 145 and 226) stay as they are.
+id = "f_long_file_edit"
+fixture = "long_paper"
+needs_tex = false
+tags = ["probe", "starter", "pr", "hard", "probe9"]
+
+[[turns]]
+message = "In the Experimental Protocol section, the sampling procedure is said to be repeated five times. Change it to ten times. Do not change anything else."
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 211, end_line = 211 }]
+required = ["The sampling procedure was repeated ten times with different random seeds.", "Each configuration was evaluated five times on the validation split.", "The sampling procedure was robust to the choice of seeds."]
+forbidden = ["repeated five times"]
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 210 },
+  { path = "main.tex", start_line = 212, end_line = 305 },
+]
+question = false
+compiles = true
+allow_notes = []

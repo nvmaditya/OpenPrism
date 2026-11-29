@@ -1,0 +1,31 @@
+# A booktabs table in the Method section. Without \usepackage{booktabs} the
+# rules are undefined control sequences, as the TeX-free compiler reports.
+id = "d_booktabs"
+fixture = "gnn_paper"
+needs_tex = false
+tags = ["probe", "starter", "pr", "hard", "probe9"]
+
+[[compile_rules]]
+pattern = '\\(toprule|midrule|bottomrule)\b'
+kind = "undefined_control_sequence"
+message = 'Undefined control sequence {match}'
+unless = '\\usepackage(\[[^\]]*\])?\{[^}]*booktabs'
+
+[[turns]]
+message = "Add a table to the Method section using booktabs with three rows comparing GCN, GAT and GraphSAGE by accuracy on Cora (plausible placeholder numbers are fine). Include a caption and a label."
+
+[checks]
+allowed_regions = [
+  { path = "main.tex", start_line = 3, end_line = 2 },
+  { path = "main.tex", start_line = 13, end_line = 13 },
+]
+required = ['\usepackage{booktabs}', '\toprule', '\midrule', '\bottomrule', '\caption{', '\label{', "GCN", "GAT", "GraphSAGE", "Cora"]
+forbidden = ['\documentclass', '\begin{document}', '\end{document}', '\cite{']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 2 },
+  { path = "main.tex", start_line = 3, end_line = 12 },
+  { path = "main.tex", start_line = 14, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = []

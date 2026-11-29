@@ -1,0 +1,27 @@
+# A new section in its own file, included with \input after the Introduction. The
+# guided Profile cannot create files, so the task runs agentic.
+id = "new_section_via_input"
+fixture = "paper"
+profile = "agentic"
+needs_tex = false
+tags = ["starter"]
+
+[[turns]]
+message = 'Add a Related Work section in a new file sections/related.tex, included with \input right after the Introduction. Give it one paragraph saying that message passing networks generalise earlier spectral graph convolutions.'
+
+[checks]
+allowed_regions = [
+  { path = "main.tex", start_line = 12, end_line = 11 },
+  { path = "sections/related.tex" },
+]
+required = ['\input{sections/related}', '\section{Related Work}', "spectral graph convolutions"]
+forbidden = ['\documentclass', '\begin{document}', '\end{document}', '\cite{']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 11 },
+  { path = "main.tex", start_line = 12, end_line = 17 },
+  { path = "sections/method.tex" },
+  { path = "refs.bib" },
+]
+question = false
+compiles = true
+allow_notes = []

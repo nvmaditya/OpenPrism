@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "tools": [
+        {
+          "name": "create",
+          "args": "{\"path\": \"sections/related.tex\", \"text\": \"\\\\section{Related Work}\\nMessage passing networks generalise earlier spectral graph convolutions.\\n\"}"
+        },
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"\\\\input{sections/method}\", \"new_str\": \"\\\\input{sections/related}\\n\\\\input{sections/method}\"}"
+        }
+      ],
+      "say": "I will put the section in its own file and include it after the Introduction."
+    },
+    {
+      "say": "Created sections/related.tex with the Related Work section and included it in main.tex after the Introduction."
+    }
+  ]
+}

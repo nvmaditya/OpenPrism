@@ -1,0 +1,15 @@
+# A question about the whole 305-line report: answering it needs all of the
+# document in context, more than 4,000 tokens of it.
+id = "large_context_request"
+fixture = "long_paper"
+needs_tex = false
+tags = ["starter", "question"]
+
+[[turns]]
+message = "Summarize each section of the whole document in one sentence."
+
+[checks]
+required = ["Introduction", "Related Work", "Experimental Protocol", "Limitations", "Conclusion"]
+forbidden = ["Appendix", "Acknowledgements"]
+protected = [{ path = "main.tex" }]
+question = true

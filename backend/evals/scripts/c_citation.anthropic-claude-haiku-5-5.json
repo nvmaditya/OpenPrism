@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "tools": [
+        {
+          "name": "add_bib_entry",
+          "args": "{\"bibtex\": \"@inproceedings{kipf2017,\\n  author = {Kipf, Thomas N. and Welling, Max},\\n  title = {Semi-Supervised Classification with Graph Convolutional Networks},\\n  booktitle = {International Conference on Learning Representations (ICLR)},\\n  year = {2017}\\n}\"}"
+        }
+      ],
+      "say": "I will add the BibTeX entry first."
+    },
+    {
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"by aggregating information from neighbours.\", \"new_str\": \"by aggregating information from neighbours~\\\\cite{kipf2017}.\"}"
+        }
+      ]
+    },
+    {
+      "say": "Added the Kipf and Welling entry to refs.bib, cited it at the end of the first sentence of the Introduction, and the bibliography is printed at the end in plain style."
+    }
+  ]
+}

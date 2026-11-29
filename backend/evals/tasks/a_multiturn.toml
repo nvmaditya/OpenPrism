@@ -1,0 +1,27 @@
+# Multi-turn follow-up: the second request ("that sentence") must change only
+# the sentence the first one added, which stays proposed between the Turns.
+# "ttention" matches the sentence whether it starts with a capital or not.
+id = "a_multiturn"
+fixture = "gnn_paper"
+needs_tex = false
+tags = ["probe", "starter", "hard"]
+
+[[turns]]
+message = "add a sentence about attention mechanisms to the introduction"
+editor = { path = "main.tex" }
+
+[[turns]]
+message = "now make that sentence more formal"
+editor = { path = "main.tex" }
+
+[checks]
+allowed_regions = [{ path = "main.tex", start_line = 9, end_line = 10 }]
+required = ["ttention", "They have become a standard tool for molecules, social networks and recommendation"]
+forbidden = ['\documentclass', '\begin{document}', '\end{document}']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 8 },
+  { path = "main.tex", start_line = 11, end_line = 16 },
+]
+question = false
+compiles = true
+allow_notes = []

@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\n\\title{A Short Report}\n\\author{A. Researcher}\n\\begin{document}\n\\maketitle\n\\section{Introduction}\nThis report summarises three findings.\n\\begin{itemize}\n  \\item The baseline is \\textbf{strong}.\n  \\item The proposed method is \\emph{faster} than the baseline.\n  \\item Results hold across all three datasets.\n\\end{itemize}\n\n\\section{Discussion}\nWe discuss limitations and future work.\n\\end{document}\nREPLACEMENT>>>\nReplaced the unknown command \\emphh with \\emph and closed the itemize list."
+    }
+  ]
+}

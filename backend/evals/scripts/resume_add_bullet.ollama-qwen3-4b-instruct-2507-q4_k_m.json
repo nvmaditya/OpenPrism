@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\n\\begin{itemize}\n\\item Research engineer, Example Lab, 2022--2026.\n\\item Built a \\textbf{difference engine} simulator in 1842 that was $\\frac{1}{2}$ the size of the original.\n\\end{itemize}\nREPLACEMENT>>>\nAdded an item about the difference engine simulator to the Experience list."
+    }
+  ]
+}

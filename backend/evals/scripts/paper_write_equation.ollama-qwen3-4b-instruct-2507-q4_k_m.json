@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\nWe use a message passing layer. Each layer updates the representation of node $v$ from the representations of its neighbours $\\mathcal{N}(v)$:\n\\begin{equation}\nh_v^{(l+1)} = \\sigma\\Big(W^{(l)} h_v^{(l)} + \\sum_{u \\in \\mathcal{N}(v)} \\frac{1}{|\\mathcal{N}(v)|} U^{(l)} h_u^{(l)}\\Big)\n\\end{equation}\nwhere $W^{(l)}$ and $U^{(l)}$ are learned weight matrices and $\\sigma$ is a non-linear activation.\nREPLACEMENT>>>\nReplaced the TODO with the update equation and a sentence explaining it."
+    }
+  ]
+}

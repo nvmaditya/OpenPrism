@@ -1,0 +1,15 @@
+\documentclass{article}
+\usepackage{amsmath}
+\begin{document}
+\section{Model}
+The loss is $\mathcal{L} = \sum_{i=1}^{n} (y_i - \hat{y}_i^2$, summed over the batch.
+The parameters are updated by
+\begin{equation}
+\theta_{t+1} = \theta_t - \eta \nabla_\theta \mathcal{L}(\theta_t)
+\label{eq:update}
+\end{equation}
+where $\eta$ is the learning rate.
+
+\section{Training}
+We train for 100 epochs with a batch size of 32, using the update of Equation~\eqref{eq:update}.
+\end{document}

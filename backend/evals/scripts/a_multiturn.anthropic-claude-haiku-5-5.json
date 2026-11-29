@@ -1,0 +1,26 @@
+{
+  "steps": [
+    {
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"They have become a standard tool for molecules, social networks and recommendation.\", \"new_str\": \"They have become a standard tool for molecules, social networks and recommendation.\\nAttention mechanisms let a GNN weigh some neighbours more than others.\"}"
+        }
+      ]
+    },
+    {
+      "say": "Added a sentence about attention mechanisms at the end of the Introduction."
+    },
+    {
+      "tools": [
+        {
+          "name": "str_replace",
+          "args": "{\"path\": \"main.tex\", \"old_str\": \"Attention mechanisms let a GNN weigh some neighbours more than others.\", \"new_str\": \"Attention mechanisms enable a graph neural network to assign distinct weights to the neighbours of each node.\"}"
+        }
+      ]
+    },
+    {
+      "say": "Made the sentence about attention mechanisms more formal."
+    }
+  ]
+}

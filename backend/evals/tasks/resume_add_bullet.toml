@@ -1,0 +1,22 @@
+# Backslash-heavy insert: the new line carries \textbf and inline math, which a
+# tool call must escape in JSON and a guided rewrite writes as plain text.
+id = "resume_add_bullet"
+fixture = "resume_modular"
+needs_tex = false
+tags = ["probe", "starter", "smoke", "probe9"]
+
+[[turns]]
+message = 'In my Experience section, add a line saying I built a \textbf{difference engine} simulator in 1842 that was $\frac{1}{2}$ the size of the original. Keep everything else.'
+
+[checks]
+allowed_regions = [{ path = "sections/experience.tex" }]
+required = ['\textbf{difference engine}', '$\frac{1}{2}$', "1842"]
+forbidden = ['\documentclass', '\begin{document}', '\end{document}']
+protected = [
+  { path = "main.tex" },
+  { path = "sections/skills.tex" },
+  { path = "sections/experience.tex", start_line = 1, end_line = 1 },
+]
+question = false
+compiles = true
+allow_notes = []

@@ -42,10 +42,10 @@ jobs:
         run: python -m pip install -e "backend[dev]"
       - name: Lint
         working-directory: backend
-        run: ruff check src tests
+        run: ruff check src tests evals
       - name: Check formatting
         working-directory: backend
-        run: ruff format --check src tests
+        run: ruff format --check src tests evals
       - name: Type check
         if: runner.os == 'Linux'
         working-directory: backend
@@ -159,12 +159,39 @@ jobs:
           PRISMTEX_E2E_PYTHON: python
         run: npx playwright test e2e/agent-panel.spec.ts e2e/agent-reload.spec.ts
 
+  # The replay eval lane: the "pr" subset of the Eval tasks, replayed from their
+  # cassettes through the real agent, tools and verification (no TeX, no
+  # network, no model). The nightly workflow replays every cassette.
+  evals-replay:
+    name: evals-replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+      - name: Install the backend
+        run: python -m pip install -e "backend[dev]"
+      - name: Replay the pr subset
+        working-directory: backend
+        env:
+          PRISMTEX_EVAL_SUBSET: pr
+        run: pytest tests/evals -m "not tex" -q
+
   # The one required check: branch protection names this job, so lanes can
   # change without touching the protection rules.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [backend, tex, frontend, e2e-smoke]
+    needs: [backend, tex, frontend, e2e-smoke, evals-replay]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

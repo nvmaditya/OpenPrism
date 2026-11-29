@@ -1,0 +1,10 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\nGraph neural networks (GNNs) learn representations of nodes by aggregating information from neighbours.\nThey have become a standard tool for molecules, social networks and recommendation.\nAttention mechanisms let a GNN weigh some neighbours more than others.\nREPLACEMENT>>>\nAdded a sentence about attention mechanisms."
+    },
+    {
+      "say": "<<<REPLACEMENT\nAttention mechanisms enable a graph neural network to assign distinct weights to the neighbours of each node.\nREPLACEMENT>>>\nMade the sentence about attention mechanisms more formal."
+    }
+  ]
+}

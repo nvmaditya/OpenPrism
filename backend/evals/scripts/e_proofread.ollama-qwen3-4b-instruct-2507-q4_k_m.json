@@ -1,0 +1,7 @@
+{
+  "steps": [
+    {
+      "say": "<<<REPLACEMENT\nGraph neural networks have received considerable attention in recent years. They are particularly effective for problems where the data is naturally represented as a graph, such as molecular property prediction and social network analysis. However, their performance degrades when graphs become very large.\nREPLACEMENT>>>\nFixed eight spelling and grammar mistakes."
+    }
+  ]
+}

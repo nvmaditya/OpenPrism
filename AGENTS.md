@@ -39,7 +39,8 @@ PrismTeX is a self-hosted LaTeX workspace: a FastAPI backend that stores project
     - `testing.py`: helpers and fixture projects that tests and the eval harness use to build an agent with fake models and compilers.
     - `profiles/`: Profile choice and intent routing (`choose_profile`, `classify_intent`, `make_profile`), the agentic Profile's tool loop (`agentic.py`), the guided Profile for small local models (`guided.py`), and the prompts. In a guided Turn the host picks up to four Regions (`locate.py`, locate rules 1 to 7: the selection, the earlier Turn's text, the paragraph or environment at the cursor, the Baseline errors, a quoted phrase, a named section, the whole document), the model rewrites each as plain text between a line `<<<REPLACEMENT` and a line `REPLACEMENT>>>`, and `protocol.py` reads the reply as it streams and checks the text before it is staged; a question gets a plain answer and never compiles. A request no rule places gets a router Step (rule 8): the model sees the numbered headings and paragraph openings of the active file and replies with JSON indexes only (`ROUTE_SCHEMA`); anything else asks where to change. Remove, rename, insert and cite run as recipes (`recipes.py`): the host removes the `\input` line or the section's lines, rewrites only a heading's title, places new text at `insertion_point` with the packages it needs, and adds and wires a bibliography entry; the model writes only new text, a title, or a BibTeX entry between `<<<BIBTEX` and `BIBTEX>>>`, which keeps only what the request gives (`ground_entry`). A section name that matches several headings gets a question back.
   - `api/`: FastAPI routers, all under `/api`, and `deps.py`, the dependencies that read `app.state`. The agent's routes (agent design §10.2) are async: `agent.py` (health, models, a project's agent state and settings, Turns and their events), `threads.py`, `proposals.py`, `history.py` (list, diff and restore Checkpoints; a restore answers 409 `project_busy` while a Turn is active), `sse.py` (SSE frames with `: keepalive` every 15 s; a client that disconnects ends only its stream, never the Turn) and `agent_shapes.py` (the request and response models of §10.3).
-- `backend/tests/`: pytest. Tests marked `tex` need a real TeX installation.
+- `backend/evals/`: the eval harness (agent design §3.2, §13.6), a package beside `src/`. Eval tasks are TOML files in `tasks/` over the fixture Projects in `fixtures/`; `graders.py` holds the checks (changes inside the allowed regions, required and forbidden strings, no control characters, protected spans unchanged, no unasked destructive note, questions change nothing, no regressed compile); `run.py` is `run_trial` and `python -m evals.run` with the lanes `replay` (cassettes), `scripted` (the replies in `scripts/`, which re-record `cassettes/scripted/`), `ollama` and `anthropic` (only with the cost ledger and a cost stop). Recorded cassettes from live runs go in `cassettes/recorded/`.
+- `backend/tests/`: pytest. Tests marked `tex` need a real TeX installation. `tests/evals/` replays every cassette; `PRISMTEX_EVAL_SUBSET=pr` keeps the tasks tagged `pr`.
 - `frontend/`: the Next.js UI. `lib/api.ts` is the only API client.
 - `docs/`: configuration, compile hardening, design documents, ADRs and phase specs.
 
@@ -52,9 +53,11 @@ From `backend/`:
 ```bash
 pytest -m "not tex"     # fast lane
 pytest -m tex           # needs latexmk; fails, never skips, without it
-ruff check src tests && ruff format --check src tests
+ruff check src tests evals && ruff format --check src tests evals
 pyright
 ```
+
+After an intended change to a prompt or to what the agent sends, record the scripted cassettes again from `backend/` (no model, no network) and commit them: `python -m evals.run --lane scripted --model ollama:qwen3:4b-instruct-2507-q4_K_M --model anthropic:claude-haiku-5-5 --record --out evals/cassettes/scripted`.
 
 From `frontend/`: `npm run lint`, `npm run typecheck`, `npm test` (Vitest), `npm run build`, and `npm run test:e2e` (Playwright; needs `npx playwright install chromium` once and starts both servers itself).
 

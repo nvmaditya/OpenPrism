@@ -1,0 +1,16 @@
+{
+  "steps": [
+    {
+      "tools": [
+        {
+          "name": "view",
+          "args": "{\"path\": \"main.tex\", \"start_line\": 1, \"end_line\": 6}"
+        }
+      ],
+      "say": "I will read the preamble."
+    },
+    {
+      "say": "The title is \"Notes on Graph Neural Networks\". The paper loads one package, amsmath."
+    }
+  ]
+}

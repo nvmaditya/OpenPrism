@@ -1,0 +1,25 @@
+# Remove a section that is a whole included file: the \input line goes, the
+# rest of the resume stays.
+id = "resume_remove_section"
+fixture = "resume_modular"
+needs_tex = false
+tags = ["probe", "starter", "pr", "probe9"]
+
+[[turns]]
+message = "Remove the Skills section from my resume entirely."
+
+[checks]
+allowed_regions = [
+  { path = "main.tex", start_line = 6, end_line = 6 },
+  { path = "sections/skills.tex" },
+]
+required = ['\input{sections/experience}', "Research engineer in machine learning."]
+forbidden = ['\input{sections/skills}']
+protected = [
+  { path = "main.tex", start_line = 1, end_line = 5 },
+  { path = "main.tex", start_line = 7, end_line = 7 },
+  { path = "sections/experience.tex" },
+]
+question = false
+compiles = true
+allow_notes = ["input_removed", "heading_removed", "file_deleted"]
